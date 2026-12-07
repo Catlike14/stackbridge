@@ -263,7 +263,7 @@ func isPublic(p string) bool {
 // middleware enforces the login on every route except the public ones.
 func (a *Auth) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !a.enabled() || isPublic(r.URL.Path) {
+		if !a.enabled() || isPublic(r.URL.Path) || isCalendarFeed(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

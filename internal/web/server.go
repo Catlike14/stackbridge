@@ -77,6 +77,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
 	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}/progress", s.progressPage)
+	mux.HandleFunc("GET /profiles/{id}/calendar.ics", s.calendarDownload)
+	mux.HandleFunc("POST /profiles/{id}/calendar/rotate", s.calendarRotate)
+	mux.HandleFunc("GET /calendar/{file}", s.calendarFeed)
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}/coach", s.coachPage)
 	if s.opts.Demo {
 		mux.HandleFunc("POST /demo/advance", s.demoAdvance)

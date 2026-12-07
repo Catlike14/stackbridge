@@ -69,3 +69,6 @@ details.closed{margin-bottom:12px}details.closed summary{cursor:pointer;color:va
 .login{max-width:360px;margin:60px auto}.login form{display:flex;flex-direction:column;gap:14px}
 .login-error{background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:8px 12px;font-weight:500}
 .bar nav form.inline{display:inline;margin-left:8px}
+.calendar-links{margin-top:12px;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.calendar-links details{flex:1 1 320px}.calendar-links summary{cursor:pointer}
+.calendar-links .feed-url{width:100%;font-family:ui-monospace,monospace;font-size:.85em}

@@ -693,3 +693,42 @@ func (s *Service) Runs(ctx context.Context, limit int) ([]agent.Run, error) {
 	}
 	return runs, nil
 }
+
+// CalendarPlan returns the profile and its daily schedule for the calendar
+// feed; a profile without a path has an empty plan.
+func (s *Service) CalendarPlan(ctx context.Context, id int64) (profile.Profile, path.Plan, error) {
+	d, err := s.Dashboard(ctx, id)
+	if err != nil {
+		return profile.Profile{}, path.Plan{}, err
+	}
+	return d.Profile, d.Plan, nil
+}
+
+// CalendarToken returns the calendar subscription token of a profile,
+// creating it on first use.
+func (s *Service) CalendarToken(ctx context.Context, id int64) (string, error) {
+	tok, err := s.Store.CalendarToken(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("loading calendar token: %w", err)
+	}
+	return tok, nil
+}
+
+// RotateCalendarToken replaces the calendar token; the old link stops working.
+func (s *Service) RotateCalendarToken(ctx context.Context, id int64) (string, error) {
+	tok, err := s.Store.RotateCalendarToken(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("rotating calendar token: %w", err)
+	}
+	return tok, nil
+}
+
+// ProfileByCalendarToken returns the profile id owning a calendar token, or
+// an error wrapping store.ErrNotFound.
+func (s *Service) ProfileByCalendarToken(ctx context.Context, token string) (int64, error) {
+	id, err := s.Store.ProfileByCalendarToken(ctx, token)
+	if err != nil {
+		return 0, fmt.Errorf("looking up calendar token: %w", err)
+	}
+	return id, nil
+}

@@ -53,6 +53,8 @@ type dashView struct {
 	OOB bool
 	// Fallback is why the last AI call was replaced by rules, if it was.
 	Fallback string
+	// FeedURL is the calendar subscription URL shown in the Today card.
+	FeedURL string
 }
 
 // badge describes where an AI-assisted result came from.
@@ -192,7 +194,7 @@ func (s *server) mutate(act func(ctx context.Context, id int64, r *http.Request)
 			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
 		}
-		v, err := s.dashView(r.Context(), id)
+		v, err := s.dashView(r, id)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -202,7 +204,8 @@ func (s *server) mutate(act func(ctx context.Context, id int64, r *http.Request)
 	}
 }
 
-func (s *server) dashView(ctx context.Context, id int64) (dashView, error) {
+func (s *server) dashView(r *http.Request, id int64) (dashView, error) {
+	ctx := r.Context()
 	d, err := s.svc.Dashboard(ctx, id)
 	if err != nil {
 		return dashView{}, err
@@ -211,6 +214,11 @@ func (s *server) dashView(ctx context.Context, id int64) (dashView, error) {
 		base: s.base(d.Profile.Name), Dashboard: d, Goals: s.svc.Catalog.Goals(),
 		Skills: s.svc.Graph.All(), Levels: levels,
 	}
+	tok, err := s.svc.CalendarToken(ctx, id)
+	if err != nil {
+		return dashView{}, err
+	}
+	v.FeedURL = s.feedURL(r, tok)
 	if s.opts.Demo && d.ClockOffset > 0 {
 		v.Simulated = d.Today.Format("Mon 2 Jan")
 	}
@@ -256,7 +264,7 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	v, err := s.dashView(r.Context(), id)
+	v, err := s.dashView(r, id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -296,6 +304,9 @@ func (s *server) profileFromForm(r *http.Request, p profile.Profile) (profile.Pr
 	}
 	if p.DailyMinutes, err = formInt(r, "daily", "daily minutes"); err != nil {
 		return p, err
+	}
+	if st := strings.TrimSpace(r.FormValue("study_time")); st != "" {
+		p.StudyTime = st
 	}
 	p.HomeSkillID = 0
 	if home := strings.TrimSpace(r.FormValue("home")); home != "" {
