@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,11 +36,14 @@ type fakeAI struct {
 	err error
 	// answers holds canned replies for the other features.
 	answers map[string]string
+	// calls counts provider calls.
+	calls atomic.Int32
 }
 
 func (*fakeAI) Name() string { return "fake" }
 
 func (f *fakeAI) Complete(ctx context.Context, req agent.Request) (agent.Completion, error) {
+	f.calls.Add(1)
 	out, err := f.complete(ctx, req)
 	return agent.Completion{Output: out}, err
 }
@@ -372,7 +376,7 @@ func TestPagesRender(t *testing.T) {
 		{"profiles", "GET", "/", "", nil, "Create profile"},
 		{"empty dashboard", "GET", idPath(empty, ""), "", nil, "No learning path yet"},
 		{"agent", "GET", "/agent", "", nil, "Fault injection"},
-		{"coach", "GET", idPath(id, "/steps/"+first+"/coach"), "", hx, "Done when"},
+		{"coach", "POST", idPath(id, "/steps/"+first+"/coach"), "", hx, "Done when"},
 		{"debate", "POST", idPath(id, "/debate"), "message=Why+so+long", hx, "You asked"},
 		{"status", "POST", idPath(id, "/steps/"+first), "status=done", hx, "Learning path"},
 		{"goal text", "POST", idPath(id, "/goal"), "kind=stack&text=Rust+services", hx, "Goal"},
@@ -602,7 +606,7 @@ func TestCoachPartial(t *testing.T) {
 	id := f.seed(t)
 	f.ai.answers = map[string]string{"coach": `{"exercise":"Write a tiny HTTP server","read":["Effective Go"],"done_when":"curl returns 200"}`}
 	key := firstStepKey(t, f, id)
-	rec := f.do("GET", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"HX-Request": "true"})
+	rec := f.do("POST", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"HX-Request": "true"})
 	b := rec.Body.String()
 	for _, want := range []string{"Write a tiny HTTP server", "Effective Go", "curl returns 200", "Done when"} {
 		if !strings.Contains(b, want) {
@@ -761,5 +765,26 @@ func TestJSONDeleteSkillTopics(t *testing.T) {
 	}
 	if rec := f.do("DELETE", "/api/v1/skills/999999/topics", "", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown skill = %d", rec.Code)
+	}
+}
+
+func TestCoachGetDoesNotCallProvider(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	key := firstStepKey(t, f, id)
+	before := f.ai.calls.Load()
+	rec := f.do("GET", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"HX-Request": "true"})
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET status = %d, want 405", rec.Code)
+	}
+	if got := f.ai.calls.Load(); got != before {
+		t.Errorf("GET made %d provider calls", got-before)
+	}
+	rec = f.do("POST", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"Sec-Fetch-Site": "cross-site"})
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("cross-origin POST status = %d, want 403", rec.Code)
+	}
+	if got := f.ai.calls.Load(); got != before {
+		t.Errorf("blocked POST made %d provider calls", got-before)
 	}
 }

@@ -76,7 +76,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}", s.stepPage)
 	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
 	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)
-	mux.HandleFunc("GET /profiles/{id}/steps/{key}/coach", s.coachPage)
+	mux.HandleFunc("POST /profiles/{id}/steps/{key}/coach", s.coachPage)
 	if s.opts.Demo {
 		mux.HandleFunc("POST /demo/advance", s.demoAdvance)
 		mux.HandleFunc("POST /demo/reset", s.demoReset)

@@ -10,7 +10,7 @@
       {{if .Reason}}<div class="reason">{{.Reason}}{{if gt (saved .Step) 0}} — saved {{saved .Step}} min{{end}}</div>{{end}}
       <div class="step-actions">
         {{if isGenerated .Key}}{{if httpsLink .Resource}}<a href="{{.Resource}}" target="_blank" rel="noopener noreferrer nofollow">Suggested resource ↗</a>{{end}}{{else if .Resource}}<a href="{{.Resource}}" target="_blank" rel="noopener">Resource ↗</a>{{end}}
-        <a href="/profiles/{{.PID}}/steps/{{pathEscape .Key}}/coach" hx-get="/profiles/{{.PID}}/steps/{{pathEscape .Key}}/coach" hx-target="#coach-{{.Key}}" hx-swap="innerHTML" hx-indicator="#ind-coach-{{.Key}}" hx-disabled-elt="this">Coach me</a>
+        <form class="inline" hx-post="/profiles/{{.PID}}/steps/{{pathEscape .Key}}/coach" action="/profiles/{{.PID}}/steps/{{pathEscape .Key}}/coach" method="post" hx-target="#coach-{{.Key}}" hx-swap="innerHTML" hx-indicator="#ind-coach-{{.Key}}" hx-disabled-elt="find button"><button class="btn ghost small" type="submit">Coach me</button></form>
         <span class="spinner htmx-indicator" id="ind-coach-{{.Key}}"><i></i>Asking the AI…</span>
         <span class="spacer"></span>
         {{if eq (printf "%s" .Status) "todo"}}
