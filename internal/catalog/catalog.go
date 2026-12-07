@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -241,13 +242,30 @@ func checkCycles(topics []Topic) error {
 }
 
 // Goals returns all goals in file order.
-func (c *Catalog) Goals() []Goal { return append([]Goal(nil), c.goals...) }
+func (c *Catalog) Goals() []Goal {
+	out := make([]Goal, len(c.goals))
+	for i, g := range c.goals {
+		out[i] = cloneGoal(g)
+	}
+	return out
+}
+
+func cloneGoal(g Goal) Goal {
+	g.Keywords = slices.Clone(g.Keywords)
+	g.Requires = slices.Clone(g.Requires)
+	return g
+}
+
+func cloneTopic(t Topic) Topic {
+	t.Requires = slices.Clone(t.Requires)
+	return t
+}
 
 // Goal returns the goal with the given id.
 func (c *Catalog) Goal(id string) (Goal, bool) {
 	for _, g := range c.goals {
 		if g.ID == id {
-			return g, true
+			return cloneGoal(g), true
 		}
 	}
 	return Goal{}, false
@@ -276,7 +294,7 @@ func (c *Catalog) Match(text string) (Goal, bool) {
 			}
 		}
 		if score > bestScore {
-			best, bestScore = g, score
+			best, bestScore = cloneGoal(g), score
 		}
 	}
 	return best, bestScore > 0
@@ -287,7 +305,7 @@ func (c *Catalog) Topics(skillID int) []Topic {
 	var out []Topic
 	for _, t := range c.topics {
 		if t.SkillID == skillID {
-			out = append(out, t)
+			out = append(out, cloneTopic(t))
 		}
 	}
 	return out
@@ -296,7 +314,7 @@ func (c *Catalog) Topics(skillID int) []Topic {
 // Topic returns the topic with the given key.
 func (c *Catalog) Topic(key string) (Topic, bool) {
 	t, ok := c.topicByKey[key]
-	return t, ok
+	return cloneTopic(t), ok
 }
 
 // Transfers returns the transfers that apply to a developer who knows fromSkillID.

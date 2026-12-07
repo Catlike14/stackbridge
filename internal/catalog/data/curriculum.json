@@ -209,7 +209,7 @@
   {
     "key": "rest-auth",
     "skill_id": 377,
-    "title": "Bearer authentication and idempotency",
+    "title": "Bearer token authentication",
     "level": 3,
     "minutes": 40,
     "requires": [
@@ -343,7 +343,7 @@
       "rest-basics"
     ],
     "stack_specific": false,
-    "resource": "https://microservices.io/patterns/microservices.html"
+    "resource": "https://learn.microsoft.com/en-us/azure/architecture/microservices/"
   },
   {
     "key": "ms-messaging",

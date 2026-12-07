@@ -4,7 +4,7 @@
     "topic_key": "go-packages",
     "mode": "shorten",
     "minutes": 15,
-    "reason": "Composer namespaces map to Go packages and modules"
+    "reason": "PHP namespaces belong to the language and Composer handles autoloading and dependencies; the closest Go analogues are packages and go.mod"
   },
   {
     "from_skill_id": 1,
@@ -23,9 +23,9 @@
   {
     "from_skill_id": 1,
     "topic_key": "sql-basics",
-    "mode": "skip",
-    "minutes": 0,
-    "reason": "Eloquent and raw PHP queries rely on SQL every day"
+    "mode": "shorten",
+    "minutes": 20,
+    "reason": "You query databases from PHP, but ORM users may not write raw SQL often"
   },
   {
     "from_skill_id": 1,
@@ -100,9 +100,9 @@
   {
     "from_skill_id": 75,
     "topic_key": "sql-basics",
-    "mode": "skip",
-    "minutes": 0,
-    "reason": "You query databases from Python regularly"
+    "mode": "shorten",
+    "minutes": 20,
+    "reason": "You query databases from Python, but ORM users may not write raw SQL often"
   },
   {
     "from_skill_id": 75,
