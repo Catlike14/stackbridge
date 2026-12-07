@@ -361,11 +361,12 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 		if l.Minutes < 0 || l.Minutes > maxStepMinutes {
 			return 0, invalid("study log entry %q has minutes outside 0..%d", l.Key, maxStepMinutes)
 		}
-		// A missing or future time would fake streak days on the journey page.
-		// It is judged against the wall clock, not the demo clock.
+		// A missing time can't be placed on a day. Future times are kept (a
+		// demo export can run ahead of the wall clock); the journey ignores
+		// entries after now, so they can't fake a streak.
 		at, ok := importTime(l.At)
-		if !ok || at.After(s.Clock().Add(24*time.Hour)) {
-			return 0, invalid("study log entry %q needs a time between 1970 and now", l.Key)
+		if !ok {
+			return 0, invalid("study log entry %q needs a time between 1970 and 9999", l.Key)
 		}
 		studyLog = append(studyLog, path.StudyEntry{Key: l.Key, Kind: l.Kind, Minutes: l.Minutes, At: at})
 	}

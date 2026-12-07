@@ -238,9 +238,6 @@ func TestImportRejects(t *testing.T) {
 		{"study entry without time", func(e *Export) {
 			e.StudyLog = []ExportStudyEntry{{Key: "k", Kind: path.StudyPart, Minutes: 5}}
 		}},
-		{"study entry in the future", func(e *Export) {
-			e.StudyLog = []ExportStudyEntry{{Key: "k", Kind: path.StudyPart, Minutes: 5, At: time.Now().AddDate(1, 0, 0)}}
-		}},
 		{"negative progress minutes", func(e *Export) {
 			e.Progress = []ExportProgress{{Key: "k", Minutes: -5, Parts: 1}}
 		}},
@@ -549,7 +546,7 @@ func TestImportRejectsOutOfRangeTimes(t *testing.T) {
 	}
 }
 
-func TestImportFutureCheckUsesWallClock(t *testing.T) {
+func TestImportKeepsDemoFutureEntries(t *testing.T) {
 	s, _ := newService(t)
 	ctx := context.Background()
 	id := seededProfile(t, s)
@@ -568,8 +565,13 @@ func TestImportFutureCheckUsesWallClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Import(ctx, e); !errors.Is(err, profile.ErrInvalid) {
-		t.Fatalf("Import of a demo-future entry = %v, want ErrInvalid", err)
+	// After the demo clock is reset the entry is in the future; the export
+	// must still import (the journey ignores entries after now).
+	if err := s.ResetClock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Import(ctx, e); err != nil {
+		t.Fatalf("Import of a demo-future entry = %v, want success", err)
 	}
 }
 
