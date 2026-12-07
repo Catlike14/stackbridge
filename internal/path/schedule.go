@@ -37,7 +37,9 @@ type Plan struct {
 // Schedule packs the open, non-skipped steps into daily sessions of budget
 // minutes (20 when budget <= 0), starting today in now's location. Steps are
 // split across days when they exceed the remaining budget. MissedDays and
-// SlipDays are 0 when lastActive or plannedFinish are zero.
+// SlipDays are 0 when lastActive or plannedFinish are zero. lastActive and
+// plannedFinish (usually stored in UTC) are converted to now's location before
+// taking calendar days, so all dates are compared in one zone.
 func Schedule(steps []Step, budget int, lastActive, now, plannedFinish time.Time) Plan {
 	if budget <= 0 {
 		budget = DefaultBudget

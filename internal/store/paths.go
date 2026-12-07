@@ -13,7 +13,8 @@ import (
 
 // SavePath stores p as the next version of its profile. The latest stored
 // version must equal baseVersion (0 when none exists), otherwise ErrStale is
-// returned. It sets p.ID, p.Version and p.CreatedAt.
+// returned. It sets p.ID and p.Version, and p.CreatedAt unless the caller
+// already set it.
 func (s *Store) SavePath(ctx context.Context, p *path.Path, baseVersion int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -29,7 +30,10 @@ func (s *Store) SavePath(ctx context.Context, p *path.Path, baseVersion int) err
 	if latest != baseVersion {
 		return ErrStale
 	}
-	now := time.Now().UTC()
+	now := p.CreatedAt.UTC()
+	if p.CreatedAt.IsZero() {
+		now = time.Now().UTC()
+	}
 	var finish any
 	if !p.PlannedFinish.IsZero() {
 		finish = fmtTime(p.PlannedFinish)

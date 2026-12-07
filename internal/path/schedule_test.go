@@ -110,3 +110,20 @@ func TestScheduleEmpty(t *testing.T) {
 		t.Errorf("Upcoming = %v, Finish = %v", got.Upcoming, got.Finish)
 	}
 }
+
+func TestScheduleMissedDaysMixedZones(t *testing.T) {
+	plus2 := time.FixedZone("UTC+2", 2*3600)
+	// 23:30 UTC on the 6th is 01:30 on the 7th in UTC+2, the same calendar day as now.
+	lastActive := time.Date(2026, 12, 6, 23, 30, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, plus2)
+	plan := path.Schedule([]path.Step{openStep("a", 20)}, 20, lastActive, now, time.Time{})
+	if plan.MissedDays != 0 {
+		t.Errorf("MissedDays = %d, want 0", plan.MissedDays)
+	}
+	// planned finish stored as local midnight of the 8th (22:00 UTC on the 7th): no slip.
+	planned := time.Date(2026, 12, 7, 22, 0, 0, 0, time.UTC)
+	plan = path.Schedule([]path.Step{openStep("a", 40)}, 20, lastActive, now, planned)
+	if plan.SlipDays != 0 {
+		t.Errorf("SlipDays = %d, want 0 (finish %v)", plan.SlipDays, plan.Finish)
+	}
+}

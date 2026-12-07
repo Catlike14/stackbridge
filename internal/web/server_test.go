@@ -445,7 +445,12 @@ func TestDashboardShowsTodayCard(t *testing.T) {
 	f := newFixture(t, false)
 	id := f.seed(t)
 	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
-	for _, want := range []string{"Today", "min</span>", "Finish"} {
+	d, err := f.svc.Dashboard(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want0 := d.Today.Format("Mon 2 Jan")
+	for _, want := range []string{"Today", "min</span>", "Finish ≈", want0} {
 		if !strings.Contains(b, want) {
 			t.Errorf("dashboard lacks %q", want)
 		}
@@ -457,16 +462,15 @@ func TestDashboardShowsTodayCard(t *testing.T) {
 
 func TestDemoRoutesOnlyInDemo(t *testing.T) {
 	f := newFixture(t, false)
-	id := f.seed(t)
+	f.seed(t)
 	for _, target := range []string{"/demo/advance?days=1", "/demo/reset"} {
-		if rec := f.do("POST", target, "", nil); rec.Code != 404 && rec.Code != 405 {
+		if rec := f.do("POST", target, "", nil); rec.Code != 404 {
 			t.Errorf("POST %s with demo=false = %d, want 404", target, rec.Code)
 		}
 	}
-	_ = id
 
 	d := newFixture(t, true)
-	id = d.seed(t)
+	id := d.seed(t)
 	hx := map[string]string{"HX-Request": "true"}
 	rec := d.do("POST", "/demo/advance?days=2&profile="+itoa(id), "", hx)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "You missed 1 day") {
@@ -505,11 +509,11 @@ func TestAPIPathHasPlan(t *testing.T) {
 }
 
 func TestLevelNone(t *testing.T) {
-	f := newFixture(t, false)
-	id := f.seed(t)
-	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
-	if strings.Contains(b, "Unknown") {
-		t.Error("level 0 rendered as Unknown")
+	if got := levelName(0); got != "None" {
+		t.Errorf("levelName(0) = %q, want None", got)
+	}
+	if got := levelName(profile.Expert); got != profile.Expert.String() {
+		t.Errorf("levelName(Expert) = %q", got)
 	}
 }
 
@@ -545,7 +549,7 @@ func TestDebateReorderAccept(t *testing.T) {
 		}
 	}
 	if order == nil {
-		t.Skip("no valid swap in seed path")
+		t.Fatal("no valid swap in seed path")
 	}
 	ob, _ := json.Marshal(map[string]any{"verdict": "reorder", "message": "Fair point, swapping these two.", "order": order})
 	f.ai.answers = map[string]string{"debate": string(ob)}

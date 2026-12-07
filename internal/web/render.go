@@ -42,14 +42,9 @@ type renderer struct {
 
 func newRenderer(svc *app.Service) (*renderer, error) {
 	funcs := template.FuncMap{
-		"levelName": func(l profile.Level) string {
-			if l == 0 {
-				return "None"
-			}
-			return l.String()
-		},
-		"dayMonth": func(t time.Time) string { return t.Format("Mon 2 Jan") },
-		"counts":   stepCounts,
+		"levelName": levelName,
+		"dayMonth":  func(t time.Time) string { return t.Format("Mon 2 Jan") },
+		"counts":    stepCounts,
 		"stepCtx": func(v dashView, st path.Step) stepView {
 			return stepView{Step: st, PID: v.Profile.ID, IsNext: v.HasNext && v.Next.Key == st.Key}
 		},
@@ -197,4 +192,12 @@ type stepView struct {
 	path.Step
 	PID    int64
 	IsNext bool
+}
+
+// levelName is the label of a skill level; level 0 reads "None".
+func levelName(l profile.Level) string {
+	if l == 0 {
+		return "None"
+	}
+	return l.String()
 }

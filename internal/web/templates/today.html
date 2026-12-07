@@ -3,7 +3,7 @@
     <h3>Today · {{.Plan.Today.Minutes}} min</h3>
     <span class="muted">{{dayMonth .Today}}</span>
     <span class="spacer"></span>
-    <span class="finish">Finish ≈ <strong>{{dayMonth .Plan.Finish}}</strong></span>
+    <span class="finish">Finish ≈ <strong>{{dayMonth .Plan.Finish}}</strong>{{if gt .Plan.SlipDays 0}} <span class="badge warn">+{{.Plan.SlipDays}} {{plural .Plan.SlipDays "day" "days"}}</span>{{end}}</span>
   </div>
   {{if .Plan.Today.Items}}
   <ul class="today-items">{{range .Plan.Today.Items}}

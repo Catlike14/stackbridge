@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"time"
@@ -72,11 +73,16 @@ type Regenerated struct {
 // ClockOffset returns the demo clock offset in days (0 when unset or invalid).
 func (s *Service) ClockOffset(ctx context.Context) int {
 	v, err := s.Store.Setting(ctx, clockOffsetKey)
-	if err != nil || v == "" {
+	if err != nil {
+		slog.Warn("reading demo clock offset", "err", err)
+		return 0
+	}
+	if v == "" {
 		return 0
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
+		slog.Warn("invalid demo clock offset", "value", v)
 		return 0
 	}
 	return n
@@ -271,8 +277,8 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 	if out.AI {
 		source = "ai"
 	}
-	np := path.Path{ProfileID: id, Source: source, Provider: out.Provider, Steps: path.Apply(steps, adj)}
 	now := s.now(ctx)
+	np := path.Path{ProfileID: id, Source: source, Provider: out.Provider, Steps: path.Apply(steps, adj), CreatedAt: now}
 	np.PlannedFinish = path.Schedule(np.Steps, p.DailyMinutes, now, now, time.Time{}).Finish
 	if err := s.Store.SavePath(ctx, &np, baseVersion); err != nil {
 		return Regenerated{}, fmt.Errorf("saving path: %w", err)
@@ -305,7 +311,7 @@ func (s *Service) AcceptOrder(ctx context.Context, id int64, baseVersion int, or
 	}
 	now := s.now(ctx)
 	np := path.Path{
-		ProfileID: id, Source: latest.Source, Provider: latest.Provider, Steps: steps,
+		ProfileID: id, Source: latest.Source, Provider: latest.Provider, Steps: steps, CreatedAt: now,
 		PlannedFinish: path.Schedule(steps, p.DailyMinutes, now, now, time.Time{}).Finish,
 	}
 	if err := s.Store.SavePath(ctx, &np, baseVersion); err != nil {

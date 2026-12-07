@@ -392,7 +392,6 @@ func TestReadMethods(t *testing.T) {
 func TestAdvanceDayMissedDays(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(t)
-	s.Now = nil // the store stamps paths with the real clock
 	id := mustCreate(t, s, phpDev())
 	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
 		t.Fatal(err)
@@ -421,5 +420,27 @@ func TestAdvanceDayMissedDays(t *testing.T) {
 	}
 	if d, _ = s.Dashboard(ctx, id); d.Plan.MissedDays != 0 || d.ClockOffset != 0 {
 		t.Errorf("after reset: missed %d offset %d", d.Plan.MissedDays, d.ClockOffset)
+	}
+}
+
+func TestRegenerateAfterAdvanceHasNoMissedDays(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
+	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Regenerate(ctx, id, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceDay(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Regenerate(ctx, id, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Dashboard(ctx, id)
+	if err != nil || d.Plan.MissedDays != 0 {
+		t.Fatalf("MissedDays = %d, %v", d.Plan.MissedDays, err)
 	}
 }
