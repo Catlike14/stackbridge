@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Catlike14/stackbridge/internal/catalog"
 	"github.com/Catlike14/stackbridge/internal/gap"
@@ -17,8 +20,16 @@ import (
 // ExportFormatVersion is the only export format this build reads and writes.
 const ExportFormatVersion = 1
 
-// maxExportSteps bounds the path of an imported file.
-const maxExportSteps = 1000
+// Bounds on an imported file. Curriculum steps last at most 90 minutes, so a
+// day is generous, and it keeps the schedule loop short.
+const (
+	maxExportSteps = 1000
+	maxStepMinutes = 24 * 60
+	maxNameLen     = 200  // names, titles, keys, source and provider
+	maxTextLen     = 2000 // goal text, reasons and resources
+	maxListLen     = 500  // skills, requirements, overrides, completions
+	maxRequires    = 20   // prerequisites of one step
+)
 
 // Export is the portable JSON form of one profile: its skills, goal,
 // requirements, gap overrides, step completions and latest path. Generated
@@ -184,6 +195,21 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 	if e.FormatVersion != ExportFormatVersion {
 		return 0, invalid("unsupported format_version %d, want %d", e.FormatVersion, ExportFormatVersion)
 	}
+	for what, n := range map[string]int{
+		"skills": len(e.Profile.Skills), "requirements": len(e.Requirements),
+		"override adds": len(e.Overrides.Add), "override removes": len(e.Overrides.Remove),
+		"completions": len(e.Completions),
+	} {
+		if n > maxListLen {
+			return 0, invalid("%d %s, at most %d", n, what, maxListLen)
+		}
+	}
+	if utf8.RuneCountInString(e.Profile.Name) > maxNameLen {
+		return 0, invalid("name longer than %d characters", maxNameLen)
+	}
+	if utf8.RuneCountInString(e.Profile.Goal.Text) > maxTextLen {
+		return 0, invalid("goal text longer than %d characters", maxTextLen)
+	}
 	p := profile.Profile{
 		Name: e.Profile.Name, YearsExperience: e.Profile.YearsExperience, HomeSkillID: e.Profile.HomeSkillID,
 		DailyMinutes: e.Profile.DailyMinutes, Goal: profile.Goal{Kind: e.Profile.Goal.Kind, Text: e.Profile.Goal.Text},
@@ -218,6 +244,9 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 	}
 	cs := make([]path.Completion, 0, len(e.Completions))
 	for _, c := range e.Completions {
+		if utf8.RuneCountInString(c.Key) > maxNameLen {
+			return 0, invalid("completion key longer than %d characters", maxNameLen)
+		}
 		if c.Key == "" || (c.Status != path.Done && c.Status != path.Skipped) {
 			return 0, invalid("completion %q has status %q", c.Key, c.Status)
 		}
@@ -246,10 +275,18 @@ func (s *Service) importPath(ep ExportPath) (*path.Path, error) {
 	if len(ep.Steps) > maxExportSteps {
 		return nil, invalid("%d steps, at most %d", len(ep.Steps), maxExportSteps)
 	}
+	for what, v := range map[string]string{"source": ep.Source, "provider": ep.Provider} {
+		if utf8.RuneCountInString(v) > maxNameLen {
+			return nil, invalid("%s longer than %d characters", what, maxNameLen)
+		}
+	}
 	keys := make(map[string]bool, len(ep.Steps))
 	for _, st := range ep.Steps {
 		if st.Key == "" {
 			return nil, invalid("step without a key")
+		}
+		if utf8.RuneCountInString(st.Key) > maxNameLen {
+			return nil, invalid("step key longer than %d characters", maxNameLen)
 		}
 		if keys[st.Key] {
 			return nil, invalid("duplicate step key %q", st.Key)
@@ -277,18 +314,36 @@ func (s *Service) importPath(ep ExportPath) (*path.Path, error) {
 		default:
 			return nil, invalid("step %q has unknown mode %q", st.Key, st.Mode)
 		}
-		if st.BaseMinutes < 0 || st.Minutes < 0 {
-			return nil, invalid("step %q has negative minutes", st.Key)
+		if st.BaseMinutes < 0 || st.Minutes < 0 || st.BaseMinutes > maxStepMinutes || st.Minutes > maxStepMinutes {
+			return nil, invalid("step %q has minutes outside 0..%d", st.Key, maxStepMinutes)
+		}
+		if utf8.RuneCountInString(st.Title) > maxNameLen {
+			return nil, invalid("step %q title longer than %d characters", st.Key, maxNameLen)
+		}
+		if utf8.RuneCountInString(st.Reason) > maxTextLen || utf8.RuneCountInString(st.Resource) > maxTextLen {
+			return nil, invalid("step %q has text longer than %d characters", st.Key, maxTextLen)
+		}
+		if len(st.Requires) > maxRequires {
+			return nil, invalid("step %q has %d prerequisites, at most %d", st.Key, len(st.Requires), maxRequires)
 		}
 		for _, r := range st.Requires {
+			if r == st.Key {
+				return nil, invalid("step %q requires itself", st.Key)
+			}
 			if !keys[r] && !s.knownKey(r) {
 				return nil, invalid("step %q requires unknown step %q", st.Key, r)
 			}
 		}
+		resource := ""
+		if top, ok := s.Catalog.Topic(st.Key); ok {
+			resource = top.Resource
+		} else {
+			resource = safeResource(st.Resource)
+		}
 		step := path.Step{
 			Key: st.Key, SkillID: st.SkillID, Title: st.Title, Level: st.Level,
 			BaseMinutes: st.BaseMinutes, Minutes: st.Minutes, Mode: st.Mode, Reason: st.Reason,
-			EvidenceSkillID: st.EvidenceSkillID, Resource: st.Resource, StackSpecific: st.StackSpecific,
+			EvidenceSkillID: st.EvidenceSkillID, Resource: resource, StackSpecific: st.StackSpecific,
 			Status: path.Todo,
 		}
 		if len(st.Requires) > 0 {
@@ -306,7 +361,37 @@ func (s *Service) knownKey(key string) bool {
 	if _, ok := s.Catalog.Topic(key); ok {
 		return true
 	}
-	return strings.HasPrefix(key, "skill-") || strings.HasPrefix(key, "gen-")
+	return generatedKey(key)
+}
+
+// generatedKey reports whether key has the shape of a generic step key
+// (skill-<id>-l<level>) or an AI-generated one (gen-<id>-<n>).
+func generatedKey(key string) bool {
+	digits := func(s string) bool {
+		return s != "" && len(s) <= 9 && strings.Trim(s, "0123456789") == ""
+	}
+	if rest, ok := strings.CutPrefix(key, "gen-"); ok {
+		a, b, ok := strings.Cut(rest, "-")
+		return ok && digits(a) && digits(b)
+	}
+	if rest, ok := strings.CutPrefix(key, "skill-"); ok {
+		a, b, ok := strings.Cut(rest, "-l")
+		return ok && digits(a) && digits(b)
+	}
+	return false
+}
+
+// safeResource keeps a resource only when it is a plain https URL: no user
+// info, no whitespace. Anything else is cleared.
+func safeResource(r string) string {
+	if r == "" || strings.IndexFunc(r, unicode.IsSpace) >= 0 {
+		return ""
+	}
+	u, err := url.Parse(r)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return r
 }
 
 // DeleteProfile removes a profile with its skills, requirements, overrides,

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Catlike14/stackbridge/internal/path"
@@ -155,6 +157,60 @@ func TestImportRejects(t *testing.T) {
 		{"bad step skill", func(e *Export) { e.Path.Steps[0].SkillID = 99999 }},
 		{"bad completion status", func(e *Export) { e.Completions[0].Status = "todo" }},
 		{"invalid profile", func(e *Export) { e.Profile.Name = " " }},
+		{"negative minutes", func(e *Export) { e.Path.Steps[0].Minutes = -1 }},
+		{"negative base minutes", func(e *Export) { e.Path.Steps[0].BaseMinutes = -5 }},
+		{"huge minutes", func(e *Export) { e.Path.Steps[0].Minutes = 2000000000 }},
+		{"huge base minutes", func(e *Export) { e.Path.Steps[0].BaseMinutes = maxStepMinutes + 1 }},
+		{"daily minutes too high", func(e *Export) { e.Profile.DailyMinutes = 241 }},
+		{"daily minutes too low", func(e *Export) { e.Profile.DailyMinutes = 4 }},
+		{"long name", func(e *Export) { e.Profile.Name = strings.Repeat("n", maxNameLen+1) }},
+		{"long goal text", func(e *Export) { e.Profile.Goal.Text = strings.Repeat("g", maxTextLen+1) }},
+		{"long step title", func(e *Export) { e.Path.Steps[0].Title = strings.Repeat("t", maxNameLen+1) }},
+		{"long step key", func(e *Export) { e.Path.Steps[0].Key = strings.Repeat("k", maxNameLen+1) }},
+		{"long step reason", func(e *Export) { e.Path.Steps[0].Reason = strings.Repeat("r", maxTextLen+1) }},
+		{"long resource", func(e *Export) { e.Path.Steps[0].Resource = "https://x.io/" + strings.Repeat("r", maxTextLen) }},
+		{"long source", func(e *Export) { e.Path.Source = strings.Repeat("s", maxNameLen+1) }},
+		{"long provider", func(e *Export) { e.Path.Provider = strings.Repeat("p", maxNameLen+1) }},
+		{"long completion key", func(e *Export) { e.Completions[0].Key = strings.Repeat("k", maxNameLen+1) }},
+		{"too many requires", func(e *Export) {
+			for i := 0; i <= maxRequires; i++ {
+				e.Path.Steps[0].Requires = append(e.Path.Steps[0].Requires, fmt.Sprintf("gen-5-%d", i+1))
+			}
+		}},
+		{"self require", func(e *Export) { e.Path.Steps[0].Requires = []string{e.Path.Steps[0].Key} }},
+		{"loose gen key", func(e *Export) { e.Path.Steps[0].Requires = []string{"gen-<script>"} }},
+		{"loose skill key", func(e *Export) { e.Path.Steps[0].Requires = []string{"skill-x y"} }},
+		{"gen key trailing junk", func(e *Export) { e.Path.Steps[0].Requires = []string{"gen-5-1-2"} }},
+		{"too many skills", func(e *Export) {
+			e.Profile.Skills = nil
+			for i := 0; i <= maxListLen; i++ {
+				e.Profile.Skills = append(e.Profile.Skills, ExportSkillLevel{SkillID: i + 1, Level: 1})
+			}
+		}},
+		{"too many requirements", func(e *Export) {
+			e.Requirements = nil
+			for i := 0; i <= maxListLen; i++ {
+				e.Requirements = append(e.Requirements, ExportSkillLevel{SkillID: skDocker, Level: 1})
+			}
+		}},
+		{"too many override adds", func(e *Export) {
+			e.Overrides.Add = nil
+			for i := 0; i <= maxListLen; i++ {
+				e.Overrides.Add = append(e.Overrides.Add, ExportSkillLevel{SkillID: skDocker, Level: 1})
+			}
+		}},
+		{"too many override removes", func(e *Export) {
+			e.Overrides.Remove = make([]int, maxListLen+1)
+			for i := range e.Overrides.Remove {
+				e.Overrides.Remove[i] = skDocker
+			}
+		}},
+		{"too many completions", func(e *Export) {
+			e.Completions = nil
+			for i := 0; i <= maxListLen; i++ {
+				e.Completions = append(e.Completions, ExportCompletion{Key: fmt.Sprintf("k%d", i), Status: path.Done})
+			}
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -225,5 +281,75 @@ func TestImportKeepsOutOfPathPrerequisites(t *testing.T) {
 	e.Path.Steps[0].Requires = append(e.Path.Steps[0].Requires, "skill-5-l2", "gen-5-1")
 	if _, err := s.Import(ctx, e); err != nil {
 		t.Fatalf("catalog and generated keys: %v", err)
+	}
+}
+
+// A late failure (valid skills, bad step) must leave no profile rows behind.
+func TestImportLateFailureWritesNothing(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	id := seededProfile(t, s)
+	e, err := s.Export(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Path.Steps[len(e.Path.Steps)-1].Mode = "weird"
+	before, _ := s.Profiles(ctx)
+	if _, err := s.Import(ctx, e); !errors.Is(err, profile.ErrInvalid) {
+		t.Fatalf("err = %v", err)
+	}
+	after, _ := s.Profiles(ctx)
+	if len(before) != len(after) {
+		t.Errorf("profiles %d -> %d", len(before), len(after))
+	}
+}
+
+func TestImportSanitizesResources(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	id := seededProfile(t, s)
+	e, err := s.Export(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var topicIdx = -1
+	for i, st := range e.Path.Steps {
+		if _, ok := s.Catalog.Topic(st.Key); ok {
+			topicIdx = i
+			break
+		}
+	}
+	if topicIdx < 0 {
+		t.Skip("no curriculum step")
+	}
+	top, _ := s.Catalog.Topic(e.Path.Steps[topicIdx].Key)
+	e.Path.Steps[topicIdx].Resource = "https://evil.example/x"
+	e.Path.Steps = append(e.Path.Steps,
+		ExportStep{Key: "gen-5-1", SkillID: skDocker, Title: "ok", Level: 1, Mode: path.Full, Resource: "https://good.example/x"},
+		ExportStep{Key: "gen-5-2", SkillID: skDocker, Title: "http", Level: 1, Mode: path.Full, Resource: "http://x.example/"},
+		ExportStep{Key: "gen-5-3", SkillID: skDocker, Title: "js", Level: 1, Mode: path.Full, Resource: "javascript:alert(1)"},
+		ExportStep{Key: "gen-5-4", SkillID: skDocker, Title: "user", Level: 1, Mode: path.Full, Resource: "https://u:p@x.example/"},
+		ExportStep{Key: "gen-5-5", SkillID: skDocker, Title: "space", Level: 1, Mode: path.Full, Resource: "https://x.example/a b"},
+	)
+	newID, err := s.Import(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Store.LatestPath(ctx, newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, st := range p.Steps {
+		got[st.Key] = st.Resource
+	}
+	if got[top.Key] != top.Resource {
+		t.Errorf("catalog resource = %q, want %q", got[top.Key], top.Resource)
+	}
+	want := map[string]string{"gen-5-1": "https://good.example/x", "gen-5-2": "", "gen-5-3": "", "gen-5-4": "", "gen-5-5": ""}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s resource = %q, want %q", k, got[k], w)
+		}
 	}
 }

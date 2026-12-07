@@ -69,6 +69,8 @@ func TestImportRejectsAPI(t *testing.T) {
 		{"truncated", good[:len(good)/2], 400},
 		{"unknown field", strings.Replace(good, `"profile"`, `"extra": 1, "profile"`, 1), 400},
 		{"not json", "nope", 400},
+		{"trailing data", good + ` {}`, 400},
+		{"huge minutes", strings.Replace(good, `"minutes": 45`, `"minutes": 2000000000`, 1), 422},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
