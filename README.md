@@ -103,7 +103,8 @@ Dependencies point down: handlers stay thin and call `app.Service`.
 - Agent log: every attempt is stored (feature, provider, outcome, error class, latency) and
   shown on the `/agent` page and at `/api/v1/agent/runs`.
 - Fault injection: in demo mode, set `error`, `timeout` or `garbage` on the agent page (or
-  `STACKBRIDGE_LLM_FAULT`) to watch the fallback happen.
+  `STACKBRIDGE_LLM_FAULT`) to watch the fallback happen. Faults only affect the LLM provider chain; with no provider
+  installed the AI features already run on rule-based fallbacks.
 
 ## Development
 

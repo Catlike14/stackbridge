@@ -4,7 +4,7 @@
 set -euo pipefail
 
 bin=${1:?usage: smoke.sh <binary>}
-port=${SMOKE_PORT:-18080}
+port=${SMOKE_PORT:-$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')}
 base="http://127.0.0.1:${port}"
 dir=$(mktemp -d)
 pid=""
@@ -24,6 +24,11 @@ pid=$!
 
 ready=""
 for _ in $(seq 1 100); do
+	if ! kill -0 "$pid" 2>/dev/null; then
+		echo "server exited early" >&2
+		cat "$dir/server.log" >&2
+		exit 1
+	fi
 	if curl -fsS -o /dev/null "$base/" 2>/dev/null; then
 		ready=1
 		break
@@ -38,9 +43,9 @@ fi
 
 profiles=$(curl -fsS "$base/api/v1/profiles")
 if command -v jq >/dev/null 2>&1; then
-	id=$(printf '%s' "$profiles" | jq -r '.[0].id')
+	id=$(jq <<<"$profiles" -r '.[0].id')
 else
-	id=$(printf '%s' "$profiles" | grep -o '"id":[0-9]*' | head -1 | sed 's/[^0-9]//g')
+	id=$(grep -o '"id":[0-9]*' <<<"$profiles" | head -1 | sed 's/[^0-9]//g')
 fi
 case "$id" in
 '' | null | *[!0-9]*)
@@ -51,14 +56,14 @@ esac
 
 regen=$(curl -fsS -X POST -H 'Content-Type: application/json' \
 	-d '{"base":0,"ai":true}' "$base/api/v1/profiles/${id}/path")
-if ! printf '%s' "$regen" | grep -q '"fallback"'; then
+if ! grep -q '"fallback"' <<<"$regen"; then
 	echo "expected a fallback in: $regen" >&2
 	exit 1
 fi
 if command -v jq >/dev/null 2>&1; then
-	key=$(printf '%s' "$regen" | jq -r '.path.steps[0].key')
+	key=$(jq <<<"$regen" -r '.path.steps[0].key')
 else
-	key=$(printf '%s' "$regen" | grep -o '"key":"[^"]*"' | head -1 | sed 's/"key":"\(.*\)"/\1/')
+	key=$(grep -o '"key":"[^"]*"' <<<"$regen" | head -1 | sed 's/"key":"\(.*\)"/\1/')
 fi
 if [ -z "$key" ] || [ "$key" = null ]; then
 	echo "path has no steps: $regen" >&2
@@ -72,8 +77,9 @@ if [ "$code" != 204 ]; then
 	exit 1
 fi
 
-if ! curl -fsS "$base/agent" | grep -qi 'fallback'; then
-	echo "/agent does not list a fallback run" >&2
+runs=$(curl -fsS "$base/api/v1/agent/runs")
+if ! grep -Eq '"outcome": ?"fallback"' <<<"$runs"; then
+	echo "agent runs lack a fallback record: $runs" >&2
 	exit 1
 fi
 

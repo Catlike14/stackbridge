@@ -79,7 +79,15 @@ func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer
 	dbPath := fs.String("db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
 	seed := fs.Bool("seed", false, "create the demo profile if missing")
 	seedOnly := fs.Bool("seed-only", false, "seed the demo profile and exit")
+	// Parse errors are returned and printed once by main; usage only for -h.
+	fs.SetOutput(io.Discard)
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stdout)
+			fmt.Fprintln(stdout, "Usage: stackbridge [flags]")
+			fs.PrintDefaults()
+			return nil
+		}
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(stdout, nil))
