@@ -11,7 +11,11 @@ Capabilities:
 2. Goal interpretation (catalog template or free text) into target skill levels.
 3. Gap analysis between the profile and the goal, with manual overrides.
 4. Versioned learning path with transfer-aware shortening or skipping of known topics.
-5. Progress tracking, path diff between versions, and an agent run log.
+5. Progress tracking, including progress inside a step split across days, path diff between
+   versions, and an agent run log.
+6. Calendar feed of the daily study sessions (download or subscribe).
+7. Regenerate with AI in the background, with a progress panel.
+8. Journey page with stages, a streak, milestones and history.
 
 | Dashboard | Agent log and fault injection |
 |---|---|
@@ -63,6 +67,38 @@ make build   # bin/stackbridge only
 
 `make run` seeds "Demo: PHP developer" and enables the demo banner and clock buttons. Start the
 demo by clicking Regenerate on the dashboard.
+
+## Journey
+
+The path card on the dashboard shows a strip with your streak, minutes studied and stages
+cleared, and links to the journey page.
+
+![Journey page with stages, streak and milestones](docs/img/journey.png)
+
+- Stages: one per skill of the path. A stage is cleared when all its steps are done or skipped.
+- Streak: consecutive days with at least one study part or finished step. Best streak is kept.
+- Milestones: first step, 3-day and 7-day streak, first stage cleared, halfway, finish line.
+- History: path versions, finished steps, cleared stages and milestones, newest first.
+- Progress inside a step: the Today card has a Done button for each session part. A step split
+  across days remembers the parts you finished, so the next session continues where you stopped.
+
+Everything comes from what you really did. Nothing is awarded for opening the app, and skipped
+steps add no study time. A notice celebrates a cleared stage or a new milestone.
+
+## Calendar
+
+The Today card has two ways to put the study sessions in your calendar app:
+
+1. **Add to calendar** downloads `calendar.ics` (behind the login, if you set a password).
+2. **Subscribe** shows a feed link such as `/calendar/<32 hex>.ics`. Paste it into your calendar
+   app to follow the plan. **New link** rotates the secret token and the old link stops working.
+
+- The feed link is the only public route: anyone who has it can read your plan. Treat it like a
+  password and rotate it if it leaks.
+- Subscribing works only for calendar apps that can reach the server. A server on `127.0.0.1` is
+  not reachable from a phone or a hosted calendar; use a LAN address or an HTTPS reverse proxy.
+- Sessions start at the profile's study time (default 08:30, set on the profile form) in floating
+  local time, so they show at that wall-clock time in any time zone. The feed has up to 60 events.
 
 ## Configure AI
 
@@ -187,6 +223,11 @@ when the call fails, the path uses generic steps. Reset a skill's stored topics 
 If the provider rejects the credentials (HTTP 401 or 403), the dashboard says "AI provider
 rejected the credentials, check Settings".
 
+In the web UI, Regenerate with AI runs in the background: a "The AI is working..." panel polls
+the job and swaps in the new path when it ends, so you can wait or come back later. Rules-only
+Regenerate, the form without JavaScript and the JSON API (`POST /api/v1/profiles/{id}/path`)
+stay synchronous.
+
 ## Backups and upgrades
 
 The whole state is one SQLite file.
@@ -225,6 +266,10 @@ curl -X POST localhost:8080/api/v1/profiles/1/path \
 curl -X PUT localhost:8080/api/v1/profiles/1/steps/<step-key> \
   -H 'Content-Type: application/json' -d '{"status":"done"}'
 
+# log minutes inside a step (a part of a split step); the step turns done at 0 remaining
+curl -X POST localhost:8080/api/v1/profiles/1/steps/<step-key>/progress \
+  -H 'Content-Type: application/json' -d '{"minutes":10}'
+
 # agent run log
 curl localhost:8080/api/v1/agent/runs
 
@@ -247,6 +292,8 @@ internal/app      use-cases shared by HTML and JSON handlers
 internal/advisor  AI features (goal, transfer, debate, coach, topics) + rule fallbacks
 internal/agent    provider chain; Anthropic API, OpenAI-compatible and claude/codex CLI providers; registry; faults
 internal/store    SQLite, embedded migrations, versioned paths, completions, backup
+internal/calendar  RFC 5545 calendar feed writer (pure)
+internal/journey  stages, streak, milestones and history (pure)
 internal/path     path building, progress, diff, reorder, schedule (pure)
 internal/gap      gap analysis (pure)
 internal/catalog  embedded goals, curriculum, transfer tables (pure)
