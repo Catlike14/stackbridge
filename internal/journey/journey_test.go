@@ -17,7 +17,7 @@ func at(day, hour, min int) time.Time {
 }
 
 func entry(kind path.StudyKind, mins int, t time.Time) path.StudyEntry {
-	return path.StudyEntry{Key: "k", Kind: kind, Minutes: mins, At: t}
+	return path.StudyEntry{Key: "a", Kind: kind, Minutes: mins, At: t}
 }
 
 func step(key string, skill int, lvl profile.Level, mins int, st path.Status) path.Step {
@@ -224,7 +224,7 @@ func TestHistory(t *testing.T) {
 	if versions[0].Version != 2 || versions[0].Text != "+2 −1 · saved 45 min · AI (claude-cli)" {
 		t.Errorf("v2 event = %+v", versions[0])
 	}
-	if versions[1].Version != 1 || versions[1].Text != "+2 −0 · saved 0 min · rules" {
+	if versions[1].Version != 1 || versions[1].Text != "Path created · 2 steps · rules" {
 		t.Errorf("v1 event = %+v", versions[1])
 	}
 }
@@ -240,5 +240,118 @@ func TestHistoryCap(t *testing.T) {
 	}
 	if !j.History[0].At.After(j.History[49].At) {
 		t.Errorf("not newest first")
+	}
+}
+
+func TestAllSkipPath(t *testing.T) {
+	skip := step("s", 1, 2, 50, path.Todo)
+	skip.Mode = path.Skip
+	p := path.Path{Version: 1, CreatedAt: at(1, 9, 0), Source: "rules", Steps: []path.Step{skip}}
+	j := Build(p, []path.Path{p}, nil, at(5, 8, 0))
+	m := milestoneMap(j)
+	for _, id := range []string{"first-stage", "finish", "halfway"} {
+		if m[id].Achieved {
+			t.Errorf("%s achieved on an all-skip path: %+v", id, m[id])
+		}
+	}
+	for _, e := range j.History {
+		if e.Kind == "stage" || e.At.IsZero() {
+			t.Errorf("unexpected event %+v", e)
+		}
+	}
+}
+
+func TestFinishNeedsStudy(t *testing.T) {
+	p := path.Path{Steps: []path.Step{step("a", 1, 2, 100, path.Done)}}
+	p.Steps[0].DoneAt = time.Time{}
+	j := Build(p, nil, nil, at(5, 8, 0))
+	if m := milestoneMap(j); m["finish"].Achieved || m["first-stage"].Achieved {
+		t.Errorf("zero-time clear produced milestones: %+v", m)
+	}
+	log := []path.StudyEntry{entry(path.StudyPart, 10, at(2, 9, 0)), entry(path.StudyPart, 10, at(4, 9, 0))}
+	m := milestoneMap(Build(p, nil, log, at(5, 8, 0)))
+	if !m["finish"].Achieved || !m["finish"].At.Equal(at(4, 9, 0)) {
+		t.Errorf("finish = %+v, want at last entry", m["finish"])
+	}
+	if !m["halfway"].Achieved || !m["halfway"].At.Equal(at(4, 9, 0)) {
+		t.Errorf("halfway fallback = %+v, want last entry", m["halfway"])
+	}
+	if m["first-stage"].Achieved {
+		t.Errorf("first-stage achieved with zero ClearedAt")
+	}
+}
+
+func TestHalfwayAtRunningSum(t *testing.T) {
+	p := path.Path{Steps: []path.Step{step("a", 1, 2, 60, path.Done), step("b", 2, 2, 60, path.Done)}}
+	log := []path.StudyEntry{
+		{Key: "a", Kind: path.StudyPart, Minutes: 30, At: at(2, 9, 0)},
+		{Key: "zz", Kind: path.StudyPart, Minutes: 500, At: at(2, 10, 0)},
+		{Key: "b", Kind: path.StudyDone, Minutes: 30, At: at(3, 9, 0)},
+	}
+	if m := milestoneMap(Build(p, nil, log, at(5, 8, 0)))["halfway"]; !m.At.Equal(at(3, 9, 0)) {
+		t.Errorf("halfway = %+v, want 3rd 09:00 (unknown key ignored)", m)
+	}
+}
+
+func TestZeroMinuteDoneText(t *testing.T) {
+	log := []path.StudyEntry{entry(path.StudyDone, 0, at(2, 9, 0)), entry(path.StudyDone, 5, at(3, 9, 0))}
+	j := Build(path.Path{}, nil, log, at(5, 8, 0))
+	var got []string
+	for _, e := range j.History {
+		if e.Kind == "done" {
+			got = append(got, e.Text)
+		}
+	}
+	if strings.Join(got, "|") != "Step done · 5 min|Step done" {
+		t.Errorf("texts = %v", got)
+	}
+}
+
+func TestHistoryTieBreak(t *testing.T) {
+	same := at(3, 10, 0)
+	p := path.Path{Version: 1, Source: "rules", CreatedAt: same.Add(500 * time.Millisecond), Steps: []path.Step{step("a", 1, 2, 100, path.Done)}}
+	p.Steps[0].DoneAt = same
+	log := []path.StudyEntry{entry(path.StudyDone, 100, same)}
+	j := Build(p, []path.Path{p}, log, at(5, 8, 0))
+	var kinds []string
+	for _, e := range j.History {
+		if e.Kind == "milestone" && e.Text != "First step" && e.Text != "First stage cleared" && e.Text != "Halfway" && e.Text != "Finish line" {
+			continue
+		}
+		kinds = append(kinds, e.Kind)
+	}
+	if got := strings.Join(kinds, ","); !strings.HasSuffix(got, "stage,done,version") || strings.Index(got, "milestone") > strings.Index(got, "stage") {
+		t.Errorf("order = %s", got)
+	}
+	for _, e := range j.History {
+		if e.At.IsZero() {
+			t.Errorf("zero At: %+v", e)
+		}
+	}
+}
+
+func TestStreakEuropeRomeDST(t *testing.T) {
+	rome, err := time.LoadLocation("Europe/Rome")
+	if err != nil {
+		t.Skip("no tzdata")
+	}
+	tests := []struct {
+		name string
+		days [][3]int // month, day, hour
+		now  time.Time
+	}{
+		{"spring", [][3]int{{3, 28, 23}, {3, 29, 12}}, time.Date(2026, 3, 29, 20, 0, 0, 0, rome)},
+		{"autumn", [][3]int{{10, 24, 23}, {10, 25, 12}}, time.Date(2026, 10, 25, 20, 0, 0, 0, rome)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var log []path.StudyEntry
+			for _, d := range tc.days {
+				log = append(log, entry(path.StudyPart, 10, time.Date(2026, time.Month(d[0]), d[1], d[2], 0, 0, 0, rome)))
+			}
+			if j := Build(path.Path{}, nil, log, tc.now); j.Streak != 2 || j.BestStreak != 2 {
+				t.Errorf("streak = %d best %d, want 2/2", j.Streak, j.BestStreak)
+			}
+		})
 	}
 }

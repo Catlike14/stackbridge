@@ -222,39 +222,66 @@ func milestones(steps []path.Step, stages []Stage, entries []path.StudyEntry, da
 			continue
 		}
 		cleared++
-		if firstCleared.IsZero() || (!st.ClearedAt.IsZero() && st.ClearedAt.Before(firstCleared)) {
+		if st.ClearedAt.IsZero() {
+			continue
+		}
+		if firstCleared.IsZero() || st.ClearedAt.Before(firstCleared) {
 			firstCleared = st.ClearedAt
 		}
 		if st.ClearedAt.After(lastCleared) {
 			lastCleared = st.ClearedAt
 		}
 	}
-	if cleared > 0 {
+	var lastEntry time.Time
+	if len(entries) > 0 {
+		lastEntry = entries[len(entries)-1].At
+	}
+	if !firstCleared.IsZero() {
 		set(3, firstCleared)
 	}
 	total, done := 0, 0
+	counted := map[string]bool{}
 	for _, s := range steps {
 		if s.Mode != path.Skip {
 			total += s.Minutes
 			done += doneMinutes(s)
+			counted[s.Key] = true
 		}
 	}
 	if total > 0 && done*2 >= total {
-		at := lastCleared
+		var at time.Time
 		sum := 0
 		for _, e := range entries {
+			if !counted[e.Key] {
+				continue
+			}
 			if sum += e.Minutes; sum*2 >= total {
 				at = e.At
 				break
 			}
 		}
-		set(4, at)
+		if at.IsZero() {
+			at = lastEntry
+		}
+		if at.IsZero() {
+			at = lastCleared
+		}
+		if !at.IsZero() {
+			set(4, at)
+		}
 	}
-	if len(stages) > 0 && cleared == len(stages) {
-		set(5, lastCleared)
+	if len(stages) > 0 && cleared == len(stages) && (len(entries) > 0 || !lastCleared.IsZero()) {
+		at := lastCleared
+		if at.IsZero() {
+			at = lastEntry
+		}
+		set(5, at)
 	}
 	return ms
 }
+
+// kindRank orders events that share a second, newest first: effects above causes.
+var kindRank = map[string]int{"milestone": 0, "stage": 1, "done": 2, "version": 3}
 
 func history(latest path.Path, versions []path.Path, log []path.StudyEntry, stages []Stage, ms []Milestone) []Event {
 	var ev []Event
@@ -275,10 +302,11 @@ func history(latest path.Path, versions []path.Path, log []path.StudyEntry, stag
 				src = fmt.Sprintf("AI (%s)", v.Provider)
 			}
 		}
-		ev = append(ev, Event{
-			At: v.CreatedAt, Kind: "version", Version: v.Version,
-			Text: fmt.Sprintf("+%d −%d · saved %d min · %s", len(d.Added), len(d.Removed), saved, src),
-		})
+		text := fmt.Sprintf("+%d −%d · saved %d min · %s", len(d.Added), len(d.Removed), saved, src)
+		if i == len(versions)-1 {
+			text = fmt.Sprintf("Path created · %d steps · %s", len(v.Steps), src)
+		}
+		ev = append(ev, Event{At: v.CreatedAt, Kind: "version", Version: v.Version, Text: text})
 	}
 	skill := map[string]int{}
 	for _, s := range latest.Steps {
@@ -286,11 +314,15 @@ func history(latest path.Path, versions []path.Path, log []path.StudyEntry, stag
 	}
 	for _, e := range log {
 		if e.Kind == path.StudyDone {
-			ev = append(ev, Event{At: e.At, Kind: "done", Text: fmt.Sprintf("Step done · %d min", e.Minutes), SkillID: skill[e.Key]})
+			text := "Step done"
+			if e.Minutes > 0 {
+				text = fmt.Sprintf("Step done · %d min", e.Minutes)
+			}
+			ev = append(ev, Event{At: e.At, Kind: "done", Text: text, SkillID: skill[e.Key]})
 		}
 	}
 	for _, st := range stages {
-		if st.State == Cleared {
+		if st.State == Cleared && !st.ClearedAt.IsZero() {
 			ev = append(ev, Event{At: st.ClearedAt, Kind: "stage", Text: "Stage cleared", SkillID: st.SkillID})
 		}
 	}
@@ -299,7 +331,20 @@ func history(latest path.Path, versions []path.Path, log []path.StudyEntry, stag
 			ev = append(ev, Event{At: m.At, Kind: "milestone", Text: m.Title})
 		}
 	}
-	sort.SliceStable(ev, func(a, b int) bool { return ev[a].At.After(ev[b].At) })
+	kept := ev[:0]
+	for _, e := range ev {
+		if !e.At.IsZero() {
+			kept = append(kept, e)
+		}
+	}
+	ev = kept
+	sort.SliceStable(ev, func(a, b int) bool {
+		ta, tb := ev[a].At.Truncate(time.Second), ev[b].At.Truncate(time.Second)
+		if !ta.Equal(tb) {
+			return ta.After(tb)
+		}
+		return kindRank[ev[a].Kind] < kindRank[ev[b].Kind]
+	})
 	if len(ev) > historyCap {
 		ev = ev[:historyCap]
 	}
