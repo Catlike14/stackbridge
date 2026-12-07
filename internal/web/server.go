@@ -37,6 +37,8 @@ type Options struct {
 	Providers []agent.ProviderInfo
 	// AttemptTimeout and Deadline are the AI limits shown on the settings page.
 	AttemptTimeout, Deadline time.Duration
+	// Auth turns on the single-user login; nil leaves the server open.
+	Auth *Auth
 }
 
 // NewServer returns the HTTP handler serving the pages, the JSON API and the
@@ -51,7 +53,12 @@ func NewServer(svc *app.Service, opts Options) http.Handler {
 		panic(fmt.Sprintf("web: parsing templates: %v", err))
 	}
 	s := &server{svc: svc, opts: opts, log: log, tpl: tpl}
-	return logMiddleware(log, recoverMiddleware(log, s.routes()))
+	// Order: recover, log, security headers, cross-origin check, auth, mux.
+	var h http.Handler = s.routes()
+	h = opts.Auth.middleware(h)
+	h = http.NewCrossOriginProtection().Handler(h)
+	h = securityHeaders(h)
+	return recoverMiddleware(log, logMiddleware(log, h))
 }
 
 func (s *server) routes() http.Handler {
@@ -81,6 +88,10 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /settings", s.settingsPage)
 	mux.HandleFunc("POST /settings/test", s.settingsTest)
 	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.loginSubmit)
+	mux.HandleFunc("POST /logout", s.logout)
+	mux.HandleFunc("GET /fragments/empty", s.emptyFragment)
 	mux.HandleFunc("GET /api/v1/providers", s.apiProviders)
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))
 

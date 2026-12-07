@@ -33,6 +33,7 @@ var pageFiles = map[string]string{
 	"agent":     "agent.html",
 	"settings":  "settings.html",
 	"error":     "error.html",
+	"login":     "login.html",
 }
 
 // renderer holds the parsed templates: one set per page, plus the shared partials.

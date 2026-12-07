@@ -30,6 +30,8 @@ type base struct {
 	Demo  bool
 	// Simulated is the demo clock date ("Mon 9 Dec") when it runs ahead.
 	Simulated string
+	// Authed shows the log out button; Bare hides the navigation (login page).
+	Authed, Bare bool
 }
 
 type profilesView struct {
@@ -98,7 +100,9 @@ type errorView struct {
 	Message string
 }
 
-func (s *server) base(title string) base { return base{Title: title, Demo: s.opts.Demo} }
+func (s *server) base(title string) base {
+	return base{Title: title, Demo: s.opts.Demo, Authed: s.opts.Auth.enabled()}
+}
 
 func isHX(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
 

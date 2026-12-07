@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"time"
 
@@ -124,4 +125,23 @@ func envPositiveInt(getenv getenvFunc, key string, def int) (int, error) {
 		return 0, fmt.Errorf("invalid %s %q (want a positive integer)", key, v)
 	}
 	return n, nil
+}
+
+// checkListen refuses a non-loopback listen address when no password is set,
+// unless allowNoAuth is true.
+func checkListen(addr, password string, allowNoAuth bool) error {
+	if password != "" || allowNoAuth {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid listen address %q: %w", addr, err)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("refusing to listen on %s without STACKBRIDGE_PASSWORD; set a password or STACKBRIDGE_ALLOW_NO_AUTH=1", addr)
 }

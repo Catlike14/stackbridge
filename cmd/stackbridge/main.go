@@ -200,7 +200,13 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	if err != nil {
 		return err
 	}
+	if err := checkListen(cfg.Addr, cfg.Password, cfg.AllowNoAuth); err != nil {
+		return err
+	}
 	log := newLogger(stdout, cfg)
+	if cfg.Password == "" && cfg.AllowNoAuth {
+		log.Warn("no STACKBRIDGE_PASSWORD set; anyone who can reach the server has full access", "addr", cfg.Addr)
+	}
 
 	graph, err := skillgraph.Default()
 	if err != nil {
@@ -267,6 +273,12 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 		}
 	}
 
+	var auth *web.Auth
+	if cfg.Password != "" {
+		if auth, err = web.NewAuth(ctx, cfg.Password, st); err != nil {
+			return fmt.Errorf("setting up login: %w", err)
+		}
+	}
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: web.NewServer(svc, web.Options{
@@ -277,6 +289,7 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 			Providers:      infos,
 			AttemptTimeout: cfg.AttemptTimeout,
 			Deadline:       cfg.Deadline,
+			Auth:           auth,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      writeTimeout,

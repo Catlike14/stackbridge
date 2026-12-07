@@ -62,3 +62,10 @@ details.closed{margin-bottom:12px}details.closed summary{cursor:pointer;color:va
 .bubble{padding:8px 14px;border-radius:14px;margin:8px 0;max-width:85%}
 .bubble.you{background:#e0e7ff;margin-left:auto;border-bottom-right-radius:4px}
 .bubble.advisor{background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px}.bubble .who{font-weight:600;font-size:13px}
+
+/* htmx indicators (the built-in style tag is disabled for the CSP) */
+.htmx-indicator{opacity:0}
+.htmx-request .htmx-indicator,.htmx-request.htmx-indicator{opacity:1}
+.login{max-width:360px;margin:60px auto}.login form{display:flex;flex-direction:column;gap:14px}
+.login-error{background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:8px 12px;font-weight:500}
+.bar nav form.inline{display:inline;margin-left:8px}
