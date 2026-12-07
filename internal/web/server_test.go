@@ -735,7 +735,7 @@ func TestGeneratedTopicBadgeAndResource(t *testing.T) {
 	if strings.Count(body, "✨ AI topic") != 3 {
 		t.Errorf("badge count = %d", strings.Count(body, "✨ AI topic"))
 	}
-	if !strings.Contains(body, `href="https://redis.io/docs/"`) || !strings.Contains(body, `rel="noopener noreferrer nofollow"`) || !strings.Contains(body, "Suggested resource ↗") {
+	if !strings.Contains(body, `href="https://redis.io/docs/"`) || !strings.Contains(body, `rel="noopener noreferrer nofollow"`) || !strings.Contains(body, "Resource (redis.io) ↗") {
 		t.Error("https resource link missing")
 	}
 	for _, bad := range []string{"javascript:", "http://example.com", "<b>topic</b>"} {
