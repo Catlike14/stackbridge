@@ -90,3 +90,44 @@ func TestBuildNoGaps(t *testing.T) {
 		t.Errorf("Totals = %d %d %d", r, p, s)
 	}
 }
+
+func TestBuildFillsLevelsNoTopicCovers(t *testing.T) {
+	g, c := setup(t)
+	const goID = 52
+	gaps := []gap.Gap{{SkillID: goID, Name: "Go", Current: 0, Target: 5}}
+	steps := path.Build(gaps, c)
+	have := map[int]bool{}
+	keys := map[string]bool{}
+	for _, s := range steps {
+		have[int(s.Level)] = true
+		if keys[s.Key] {
+			t.Errorf("duplicate key %q", s.Key)
+		}
+		keys[s.Key] = true
+	}
+	for l := 1; l <= 5; l++ {
+		if !have[l] {
+			t.Errorf("no step reaches level %d: %v", l, steps)
+		}
+	}
+	if !keys[path.GenericKey(goID, 5)] {
+		t.Errorf("missing %s", path.GenericKey(goID, 5))
+	}
+	_ = g
+	// A level a topic already covers gets no generic step.
+	for _, s := range steps {
+		if s.Level == 1 && s.Key == path.GenericKey(goID, 1) {
+			t.Errorf("generic step for a covered level: %s", s.Key)
+		}
+	}
+	// Building twice gives the same keys (stable).
+	again := path.Build(gaps, c)
+	if len(again) != len(steps) {
+		t.Fatal("unstable length")
+	}
+	for i := range steps {
+		if steps[i].Key != again[i].Key {
+			t.Errorf("unstable key at %d", i)
+		}
+	}
+}

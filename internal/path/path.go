@@ -96,8 +96,8 @@ func GenericKey(skillID int, level profile.Level) string {
 }
 
 // Build turns gaps into ordered steps. Each gap contributes the curriculum
-// topics above its current level up to its target, or one generic step per
-// missing level when the curriculum has none. Steps are ordered topologically
+// topics above its current level up to its target, plus one generic step for
+// every level in between that no topic reaches. Steps are ordered topologically
 // by prerequisite; among ready steps the earliest (gap, curriculum) position wins.
 func Build(gaps []gap.Gap, cat *catalog.Catalog) []Step {
 	var cands []Step // already in (gap index, curriculum index) order
@@ -113,14 +113,28 @@ func Build(gaps []gap.Gap, cat *catalog.Catalog) []Step {
 				})
 			}
 		}
-		if len(cands) > start {
-			continue
+		// Levels no curriculum topic reaches get a generic step so the path
+		// never ends below the requested level.
+		covered := map[profile.Level]bool{}
+		for _, c := range cands[start:] {
+			covered[c.Level] = true
 		}
 		for l := g.Current + 1; l <= g.Target; l++ {
+			if covered[l] {
+				continue
+			}
+			// A generic step comes after every step of this gap below its level.
+			var requires []string
+			for _, c := range cands[start:] {
+				if c.Level < l {
+					requires = append(requires, c.Key)
+				}
+			}
 			cands = append(cands, Step{
 				Key: GenericKey(g.SkillID, l), SkillID: g.SkillID,
 				Title: fmt.Sprintf("%s: reach %s", g.Name, l), Level: l,
-				BaseMinutes: genericMinutes, Minutes: genericMinutes, Mode: Full, Status: Todo,
+				BaseMinutes: genericMinutes, Minutes: genericMinutes, Mode: Full,
+				Requires: requires, Status: Todo,
 			})
 		}
 	}

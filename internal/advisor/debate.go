@@ -108,11 +108,8 @@ func parseDebate(steps, open []path.Step, raw json.RawMessage) (DebateReply, err
 		}
 		return DebateReply{Verdict: VerdictDefend, Message: msg}, nil
 	case VerdictReorder:
-		reordered, err := path.Reorder(steps, out.Order)
-		if err != nil {
-			return DebateReply{}, err
-		}
-		if err := checkPrerequisites(reordered); err != nil {
+		// Reorder also rejects orders that break an open prerequisite.
+		if _, err := path.Reorder(steps, out.Order); err != nil {
 			return DebateReply{}, err
 		}
 		if sameOrder(open, out.Order) {
@@ -122,25 +119,6 @@ func parseDebate(steps, open []path.Step, raw json.RawMessage) (DebateReply, err
 	default:
 		return DebateReply{}, fmt.Errorf("unknown verdict %q", out.Verdict)
 	}
-}
-
-// checkPrerequisites rejects an order that puts an open step before an open
-// prerequisite of it.
-func checkPrerequisites(steps []path.Step) error {
-	pos := map[string]int{}
-	for i, s := range steps {
-		if s.Status == path.Todo {
-			pos[s.Key] = i
-		}
-	}
-	for _, s := range steps {
-		for _, r := range s.Requires {
-			if j, ok := pos[r]; ok && s.Status == path.Todo && j > pos[s.Key] {
-				return fmt.Errorf("step %q placed before its prerequisite %q", s.Key, r)
-			}
-		}
-	}
-	return nil
 }
 
 // sameOrder reports whether order lists the open steps in their current order.

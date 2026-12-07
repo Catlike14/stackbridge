@@ -123,3 +123,23 @@ func TestReorder(t *testing.T) {
 		}
 	}
 }
+
+func TestReorderRejectsBrokenPrerequisites(t *testing.T) {
+	steps := sample()
+	steps[1].Requires = []string{"a"} // b needs a
+	steps[2].Requires = []string{"b"} // c needs b
+	if _, err := path.Reorder(steps, []string{"b", "a", "c"}); !errors.Is(err, path.ErrBadOrder) {
+		t.Errorf("b before a: err = %v, want ErrBadOrder", err)
+	}
+	if _, err := path.Reorder(steps, []string{"c", "a", "b"}); !errors.Is(err, path.ErrBadOrder) {
+		t.Errorf("c before its prerequisites: err = %v, want ErrBadOrder", err)
+	}
+	if got, err := path.Reorder(steps, []string{"a", "b", "c"}); err != nil || len(got) != 3 {
+		t.Errorf("valid order: %v %v", got, err)
+	}
+	// A prerequisite that is already done does not constrain the order.
+	done := path.WithProgress(steps, []path.Completion{{Key: "a", Status: path.Done}})
+	if _, err := path.Reorder(done, []string{"b", "c"}); err != nil {
+		t.Errorf("done prerequisite: %v", err)
+	}
+}

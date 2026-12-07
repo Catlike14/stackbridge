@@ -1,6 +1,7 @@
 package path
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 )
@@ -142,7 +143,8 @@ func longestIncreasing(keys []string, pos map[string]int) map[string]bool {
 
 // Reorder returns steps with the done and skipped ones first, in their current
 // order, followed by the open steps in the given order. order must list every
-// open step exactly once.
+// open step exactly once and must not put an open step before one of its open
+// prerequisites (ErrBadOrder).
 func Reorder(steps []Step, order []string) ([]Step, error) {
 	open := map[string]Step{}
 	var out []Step
@@ -164,5 +166,30 @@ func Reorder(steps []Step, order []string) ([]Step, error) {
 		delete(open, k)
 		out = append(out, s)
 	}
+	if err := checkPrerequisites(out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// checkPrerequisites rejects an order that puts an open step before an open
+// prerequisite of it. Prerequisites that are done or skipped never constrain.
+func checkPrerequisites(steps []Step) error {
+	pos := make(map[string]int, len(steps))
+	for i, s := range steps {
+		if s.Status == Todo {
+			pos[s.Key] = i
+		}
+	}
+	for i, s := range steps {
+		if s.Status != Todo {
+			continue
+		}
+		for _, r := range s.Requires {
+			if j, ok := pos[r]; ok && j > i {
+				return fmt.Errorf("%w: %q is placed before its prerequisite %q", ErrBadOrder, s.Key, r)
+			}
+		}
+	}
+	return nil
 }
