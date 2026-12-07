@@ -6,7 +6,7 @@
     "level": 1,
     "minutes": 30,
     "requires": [],
-    "stack_specific": false,
+    "stack_specific": true,
     "resource": "https://go.dev/doc/tutorial/create-module"
   },
   {
@@ -259,7 +259,7 @@
     "level": 1,
     "minutes": 30,
     "requires": [],
-    "stack_specific": false,
+    "stack_specific": true,
     "resource": "https://www.postgresql.org/docs/current/tutorial-start.html"
   },
   {

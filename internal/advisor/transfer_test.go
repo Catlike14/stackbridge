@@ -2,6 +2,7 @@ package advisor
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -12,10 +13,10 @@ import (
 func TestTransferAI(t *testing.T) {
 	f := &fakeCompleter{out: `{"adjustments":[
 	 {"key":"a","mode":"shorten","minutes":10,"reason":"Laravel routing maps to Go handlers","evidence_skill_id":1},
-	 {"key":"b","mode":"skip","minutes":0,"reason":"You write REST in PHP daily","evidence_skill_id":1},
+	 {"key":"rest-basics","mode":"skip","minutes":0,"reason":"You write REST in PHP daily","evidence_skill_id":1},
 	 {"key":"c","mode":"full","minutes":0,"reason":"","evidence_skill_id":0}]}`}
 	a, _ := newAdvisor(t, f)
-	steps := []path.Step{step("a", 30, false), step("b", 20, false), step("c", 20, false)}
+	steps := []path.Step{step("a", 30, false), step("rest-basics", 20, false), step("c", 20, false)}
 	res := a.Transfer(context.Background(), phpProfile(), steps)
 	if !res.AI || len(res.Value) != 2 {
 		t.Fatalf("result = %+v", res)
@@ -174,5 +175,74 @@ func TestRuleTransferGuardrails(t *testing.T) {
 	// skip is refused on a stack-specific step.
 	if got := a.RuleTransfer(phpProfile(), []path.Step{step("rest-basics", 30, true)}); len(got) != 0 {
 		t.Errorf("stack-specific skip produced %+v", got)
+	}
+}
+
+func TestTransferRejectsMissingAdjustments(t *testing.T) {
+	for name, out := range map[string]string{
+		"empty object": `{}`,
+		"null":         `{"adjustments":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, rec := newAdvisor(t, &fakeCompleter{out: out})
+			res := a.Transfer(context.Background(), phpProfile(), []path.Step{step("a", 30, false)})
+			if res.AI || res.Fallback != "AI returned invalid output" || len(rec.fallbacks()) != 1 {
+				t.Fatalf("result = %+v", res)
+			}
+		})
+	}
+	a, _ := newAdvisor(t, &fakeCompleter{out: `{"adjustments":[]}`})
+	if res := a.Transfer(context.Background(), phpProfile(), []path.Step{step("a", 30, false)}); !res.AI || len(res.Value) != 0 {
+		t.Fatalf("explicit empty array must be a valid AI answer: %+v", res)
+	}
+}
+
+func TestTransferUnrelatedSkipIsDowngraded(t *testing.T) {
+	// PHP (1) is level 4 but "a" is a Go step with no transfer-table entry for
+	// it and no shared graph ancestor: the skip becomes a half-length shorten.
+	f := &fakeCompleter{out: `{"adjustments":[{"key":"a","mode":"skip","minutes":0,"reason":"PHP and Go are both languages","evidence_skill_id":1}]}`}
+	a, _ := newAdvisor(t, f)
+	res := a.Transfer(context.Background(), phpProfile(), []path.Step{step("a", 30, false)})
+	if !res.AI || len(res.Value) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	got := res.Value[0]
+	if got.Mode != path.Shorten || got.Minutes != 15 || got.Reason != "PHP and Go are both languages" || got.EvidenceSkillID != skPHP {
+		t.Errorf("adjustment = %+v", got)
+	}
+}
+
+func TestTransferRelatedSkipIsKept(t *testing.T) {
+	const skJS, skTS = 7, 26 // TypeScript's parent is JavaScript
+	p := phpProfile()
+	p.Skills = append(p.Skills, profile.SkillLevel{SkillID: skTS, Level: 4})
+	tests := []struct {
+		name  string
+		step  path.Step
+		skill int
+		want  path.Mode
+	}{
+		{"table entry", step("rest-basics", 30, false), skPHP, path.Skip},
+		{"evidence is a child of the step skill", func() path.Step { s := step("x", 30, false); s.SkillID = skJS; return s }(), skTS, path.Skip},
+		{"unrelated", step("x", 30, false), skTS, path.Shorten},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := fmt.Sprintf(`{"adjustments":[{"key":%q,"mode":"skip","minutes":0,"reason":"r","evidence_skill_id":%d}]}`, tc.step.Key, tc.skill)
+			a, _ := newAdvisor(t, &fakeCompleter{out: out})
+			res := a.Transfer(context.Background(), p, []path.Step{tc.step})
+			if !res.AI || len(res.Value) != 1 || res.Value[0].Mode != tc.want {
+				t.Fatalf("result = %+v, want mode %s", res, tc.want)
+			}
+		})
+	}
+}
+
+func TestTransferUnrelatedSkipOfTinyStepIsDropped(t *testing.T) {
+	f := &fakeCompleter{out: `{"adjustments":[{"key":"a","mode":"skip","minutes":0,"reason":"r","evidence_skill_id":1}]}`}
+	a, _ := newAdvisor(t, f)
+	res := a.Transfer(context.Background(), phpProfile(), []path.Step{step("a", 5, false)})
+	if !res.AI || len(res.Value) != 0 {
+		t.Fatalf("result = %+v", res)
 	}
 }

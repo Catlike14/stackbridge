@@ -127,6 +127,10 @@ func (a *Advisor) parseTransfer(p profile.Profile, open []path.Step, raw json.Ra
 	if err := decodeStrict(raw, &out); err != nil {
 		return nil, err
 	}
+	if out.Adjustments == nil {
+		// {} and {"adjustments":null} are not an answer; an explicit [] is.
+		return nil, errors.New(`missing "adjustments" array`)
+	}
 	byKey := make(map[string]path.Step, len(open))
 	for _, s := range open {
 		byKey[s.Key] = s
@@ -160,7 +164,17 @@ func (a *Advisor) parseTransfer(p profile.Profile, open []path.Step, raw json.Ra
 			if p.LevelOf(o.EvidenceSkillID) < minEvidenceLevel {
 				return nil, fmt.Errorf("skip of %q needs evidence at level %d or higher", o.Key, int(minEvidenceLevel))
 			}
-			o.Minutes = 0
+			if !a.related(s, o.EvidenceSkillID) {
+				// The evidence skill has no known link to this topic: keep the
+				// model's reason but only credit half the time.
+				half := max(s.BaseMinutes/2, minShortenMinutes)
+				if half >= s.BaseMinutes {
+					continue
+				}
+				mode, o.Minutes = path.Shorten, half
+			} else {
+				o.Minutes = 0
+			}
 		default:
 			return nil, fmt.Errorf("unknown mode %q", o.Mode)
 		}
@@ -173,6 +187,36 @@ func (a *Advisor) parseTransfer(p profile.Profile, open []path.Step, raw json.Ra
 		})
 	}
 	return adj, nil
+}
+
+// related reports whether skill evidence plausibly carries over to step s: the
+// catalog's transfer table lists the step's topic for that skill, or the two
+// skills share a place in the skill graph (same skill, parent, child or a
+// common ancestor).
+func (a *Advisor) related(s path.Step, evidence int) bool {
+	if a.Catalog != nil {
+		for _, tr := range a.Catalog.Transfers(evidence) {
+			if tr.TopicKey == s.Key {
+				return true
+			}
+		}
+	}
+	if a.Graph == nil {
+		return false
+	}
+	family := map[int]bool{s.SkillID: true}
+	for _, anc := range a.Graph.Ancestors(s.SkillID) {
+		family[anc.ID] = true
+	}
+	if family[evidence] {
+		return true
+	}
+	for _, anc := range a.Graph.Ancestors(evidence) {
+		if family[anc.ID] {
+			return true
+		}
+	}
+	return false
 }
 
 // RuleTransfer applies the catalog's transfer table to the open steps for

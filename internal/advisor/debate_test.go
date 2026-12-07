@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Catlike14/stackbridge/internal/path"
+	"github.com/Catlike14/stackbridge/internal/profile"
 )
 
 func debateSteps() []path.Step {
@@ -130,5 +131,31 @@ func TestCanceledCallRecordsNoFallback(t *testing.T) {
 	}
 	if n := len(rec.fallbacks()); n != 0 {
 		t.Errorf("%d fallback runs recorded for a cancelled call", n)
+	}
+}
+
+func TestDebateAndGoalRejectMissingFields(t *testing.T) {
+	steps := []path.Step{step("a", 30, false), step("b", 30, false)}
+	for name, out := range map[string]string{
+		"empty object":    `{}`,
+		"no verdict":      `{"message":"fine","order":[]}`,
+		"no message":      `{"verdict":"defend","order":[]}`,
+		"null verdict":    `{"verdict":null,"message":"x"}`,
+		"reorder no list": `{"verdict":"reorder","message":"x"}`,
+	} {
+		t.Run("debate "+name, func(t *testing.T) {
+			a, _ := newAdvisor(t, &fakeCompleter{out: out})
+			if res := a.Debate(context.Background(), phpProfile(), steps, "why"); res.AI {
+				t.Errorf("accepted %s", out)
+			}
+		})
+	}
+	for name, out := range map[string]string{"empty object": `{}`, "null": `{"requirements":null}`, "empty": `{"requirements":[]}`} {
+		t.Run("goal "+name, func(t *testing.T) {
+			a, _ := newAdvisor(t, &fakeCompleter{out: out})
+			if res := a.InterpretGoal(context.Background(), profile.GoalRole, "zzz unknown"); res.AI {
+				t.Errorf("accepted %s", out)
+			}
+		})
 	}
 }

@@ -129,3 +129,16 @@ func TestCatalogRejectsSkipOfStackSpecific(t *testing.T) {
 		t.Fatal("validate accepted skip of a stack-specific topic")
 	}
 }
+
+func TestSetupTopicsAreStackSpecific(t *testing.T) {
+	c, err := Load(graph(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"go-toolchain-modules", "pg-psql-setup"} {
+		topic, ok := c.Topic(key)
+		if !ok || !topic.StackSpecific {
+			t.Errorf("%s: found=%v stack_specific=%v, want a stack-specific setup topic", key, ok, topic.StackSpecific)
+		}
+	}
+}
