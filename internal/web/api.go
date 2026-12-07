@@ -36,12 +36,13 @@ type profileDTO struct {
 	Skills          []skillLevelDTO `json:"skills"`
 	Goal            *goalDTO        `json:"goal,omitempty"`
 	DailyMinutes    int             `json:"daily_minutes"`
+	StudyTime       string          `json:"study_time,omitempty"`
 }
 
 func toProfileDTO(p profile.Profile) profileDTO {
 	d := profileDTO{
 		ID: p.ID, Name: p.Name, YearsExperience: p.YearsExperience, HomeSkillID: p.HomeSkillID,
-		DailyMinutes: p.DailyMinutes, Skills: []skillLevelDTO{},
+		DailyMinutes: p.DailyMinutes, StudyTime: p.StudyTime, Skills: []skillLevelDTO{},
 	}
 	for _, s := range p.Skills {
 		d.Skills = append(d.Skills, skillLevelDTO{SkillID: s.SkillID, Level: int(s.Level)})
@@ -56,7 +57,7 @@ func toProfileDTO(p profile.Profile) profileDTO {
 func (d profileDTO) profile(prev profile.Goal) profile.Profile {
 	p := profile.Profile{
 		Name: d.Name, YearsExperience: d.YearsExperience, HomeSkillID: d.HomeSkillID,
-		DailyMinutes: d.DailyMinutes, Goal: prev,
+		DailyMinutes: d.DailyMinutes, StudyTime: d.StudyTime, Goal: prev,
 	}
 	for _, s := range d.Skills {
 		p.Skills = append(p.Skills, profile.SkillLevel{SkillID: s.SkillID, Level: profile.Level(s.Level)})
@@ -112,6 +113,7 @@ type stepDTO struct {
 	Resource        string   `json:"resource,omitempty"`
 	Requires        []string `json:"requires"`
 	Status          string   `json:"status"`
+	DoneMinutes     int      `json:"done_minutes"`
 }
 
 type pathDTO struct {
@@ -227,7 +229,7 @@ func toStepDTOs(steps []path.Step) []stepDTO {
 		out = append(out, stepDTO{
 			Key: s.Key, SkillID: s.SkillID, Title: s.Title, Level: int(s.Level),
 			BaseMinutes: s.BaseMinutes, Minutes: s.Minutes, Mode: string(s.Mode), Reason: s.Reason,
-			EvidenceSkillID: s.EvidenceSkillID, Resource: s.Resource, Requires: req, Status: string(s.Status),
+			EvidenceSkillID: s.EvidenceSkillID, Resource: s.Resource, Requires: req, Status: string(s.Status), DoneMinutes: s.DoneMinutes,
 		})
 	}
 	return out
@@ -271,7 +273,7 @@ func toGapDTOs(gs []gap.Gap) []gapDTO {
 func (s *server) apiFail(w http.ResponseWriter, r *http.Request, err error) {
 	status := statusFor(err)
 	if status == http.StatusInternalServerError {
-		s.log.Error("api handler failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		s.log.Error("api handler failed", "method", r.Method, "path", logPath(r), "err", err)
 	}
 	writeJSON(w, status, map[string]string{"error": userMessage(err)})
 }
@@ -514,6 +516,27 @@ func (s *server) apiStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type progressRequest struct {
+	Minutes int `json:"minutes"`
+}
+
+func (s *server) apiProgress(w http.ResponseWriter, r *http.Request) {
+	id, err := profileID(r)
+	var in progressRequest
+	if err == nil {
+		err = decode(w, r, &in)
+	}
+	var step path.Step
+	if err == nil {
+		step, err = s.svc.CompletePart(r.Context(), id, r.PathValue("key"), in.Minutes)
+	}
+	if err != nil {
+		s.apiFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toStepDTOs([]path.Step{step})[0])
 }
 
 func (s *server) apiDebate(w http.ResponseWriter, r *http.Request) {

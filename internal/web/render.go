@@ -30,6 +30,7 @@ var staticFS embed.FS
 var pageFiles = map[string]string{
 	"profiles":  "profiles.html",
 	"dashboard": "dashboard.html",
+	"journey":   "journey.html",
 	"agent":     "agent.html",
 	"settings":  "settings.html",
 	"error":     "error.html",
@@ -50,8 +51,11 @@ func newRenderer(svc *app.Service) (*renderer, error) {
 		"stepCtx": func(v dashView, st path.Step) stepView {
 			return stepView{Step: st, PID: v.Profile.ID, IsNext: v.HasNext && v.Next.Key == st.Key}
 		},
-		"plural":  plural,
-		"minutes": minutes,
+		"plural":             plural,
+		"studied":            studied,
+		"stagesCleared":      stagesCleared,
+		"milestonesAchieved": milestonesAchieved,
+		"minutes":            minutes,
 		"skillName": func(id int) string {
 			if s, ok := svc.Graph.Skill(id); ok {
 				return s.Name
@@ -70,7 +74,7 @@ func newRenderer(svc *app.Service) (*renderer, error) {
 		"httpsLink": func(u string) bool { return strings.HasPrefix(u, "https://") },
 		"saved":     func(st path.Step) int { return st.BaseMinutes - st.Minutes },
 	}
-	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "today.html", "debate.html", "coach.html", "agent_log.html", "notice.html", "test_result.html"}
+	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "today.html", "debate.html", "coach.html", "agent_log.html", "notice.html", "test_result.html", "job.html"}
 	base := template.New("").Funcs(funcs)
 	for _, f := range partialFiles {
 		if _, err := base.ParseFS(templateFS, "templates/"+f); err != nil {
@@ -115,6 +119,8 @@ func (r *renderer) render(w http.ResponseWriter, status int, name string, data a
 		return fmt.Errorf("rendering %q: %w", name, err)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// Pages and fragments can carry the calendar feed token.
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 	return nil
@@ -145,6 +151,8 @@ func statusFor(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, errBadRequest):
 		return http.StatusBadRequest
+	case errors.Is(err, app.ErrShuttingDown), errors.Is(err, app.ErrBusy):
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusInternalServerError
 }
@@ -168,6 +176,11 @@ func userMessage(err error) string {
 		return "Path changed meanwhile — reload"
 	case http.StatusNotFound:
 		return "Not found."
+	case http.StatusServiceUnavailable:
+		if errors.Is(err, app.ErrBusy) {
+			return "Another AI job is running — try again shortly"
+		}
+		return "Server is restarting — try again"
 	}
 	_, msg, found := strings.Cut(err.Error(), profile.ErrInvalid.Error()+": ")
 	if found {

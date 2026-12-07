@@ -4,8 +4,10 @@ package profile
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Catlike14/stackbridge/internal/skillgraph"
 )
@@ -66,14 +68,25 @@ type Profile struct {
 	Skills          []SkillLevel
 	Goal            Goal
 	DailyMinutes    int
-	CreatedAt       time.Time
+	// StudyTime is the daily study start as "HH:MM", 24 h. Empty means
+	// DefaultStudyTime.
+	StudyTime string
+	CreatedAt time.Time
 }
+
+// DefaultStudyTime is the study time of a profile that sets none.
+const DefaultStudyTime = "08:30"
+
+var studyTimeRE = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 
 // ErrInvalid is wrapped by every validation failure.
 var ErrInvalid = errors.New("profile: invalid")
 
 // Validate checks the profile against the skill graph.
 func (p Profile) Validate(g *skillgraph.Graph) error {
+	if !utf8.ValidString(p.Name) || !utf8.ValidString(p.Goal.Text) {
+		return fmt.Errorf("%w: text must be valid UTF-8", ErrInvalid)
+	}
 	if strings.TrimSpace(p.Name) == "" {
 		return fmt.Errorf("%w: name is required", ErrInvalid)
 	}
@@ -100,6 +113,9 @@ func (p Profile) Validate(g *skillgraph.Graph) error {
 	}
 	if p.DailyMinutes < 5 || p.DailyMinutes > 240 {
 		return fmt.Errorf("%w: daily minutes %d out of range 5..240", ErrInvalid, p.DailyMinutes)
+	}
+	if p.StudyTime != "" && !studyTimeRE.MatchString(p.StudyTime) {
+		return fmt.Errorf("%w: study time %q is not HH:MM", ErrInvalid, p.StudyTime)
 	}
 	switch p.Goal.Kind {
 	case GoalRole, GoalProject, GoalStack:

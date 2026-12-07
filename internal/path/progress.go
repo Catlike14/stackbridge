@@ -50,24 +50,25 @@ func WithProgress(steps []Step, cs []Completion) []Step {
 	return out
 }
 
-// Next returns the first step that is still to do and not skipped.
+// Next returns the first step that is still to do, not skipped and has
+// minutes left (see Step.Left).
 func Next(steps []Step) (Step, bool) {
 	for _, s := range steps {
-		if s.Status == Todo && s.Mode != Skip {
+		if s.Status == Todo && s.Mode != Skip && s.Left() > 0 {
 			return s, true
 		}
 	}
 	return Step{}, false
 }
 
-// Totals returns the minutes still to do, the minutes planned in total and the
-// minutes saved against the base durations.
+// Totals returns the minutes still to do (Step.Left of the open steps), the
+// minutes planned in total and the minutes saved against the base durations.
 func Totals(steps []Step) (remaining, planned, saved int) {
 	for _, s := range steps {
 		planned += s.Minutes
 		saved += s.BaseMinutes - s.Minutes
 		if s.Status == Todo && s.Mode != Skip {
-			remaining += s.Minutes
+			remaining += s.Left()
 		}
 	}
 	return remaining, planned, saved

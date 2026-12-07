@@ -5,7 +5,7 @@
         <span class="muted">{{skillName .SkillID}} · {{levelName .Level}}</span>
         {{if isGenerated .Key}}<span class="badge accent">✨ AI topic</span>{{end}}
         {{if eq (printf "%s" .Mode) "shorten"}}<span class="badge warn">shorten</span>{{else if eq (printf "%s" .Mode) "skip"}}<span class="badge muted">skip</span>{{end}}
-        <span class="mins">{{if eq (printf "%s" .Mode) "skip"}}<s>{{minutes .BaseMinutes}}</s>{{else}}{{minutes .Minutes}}{{end}}</span>
+        <span class="mins">{{if eq (printf "%s" .Mode) "skip"}}<s>{{minutes .BaseMinutes}}</s>{{else}}{{if gt .DoneMinutes 0}}{{.DoneMinutes}} of {{end}}{{minutes .Minutes}}{{end}}</span>
       </div>
       {{if .Reason}}<div class="reason">{{.Reason}}{{if gt (saved .Step) 0}} — saved {{saved .Step}} min{{end}}</div>{{end}}
       <div class="step-actions">
@@ -25,6 +25,7 @@
 {{define "path"}}<section class="card" id="path">
   <h2>Learning path {{if .HasPath}}<span class="badge muted">v{{.Path.Version}}</span> {{template "ai_badge" .Badge}}{{end}}</h2>
   {{if .HasPath}}
+  {{template "journeystrip" .}}
   {{template "today" .}}
   <div class="totals"><span><strong>{{minutes .Remaining}}</strong> remaining</span><span><strong>{{minutes .Planned}}</strong> planned</span>{{if .Saved}}<span class="saved">saved {{.Saved}} min</span>{{end}}</div>
   {{with .Diff}}{{if or .Added .Removed .Moved}}<div class="banner">Path v{{$.Path.Version}}: +{{len .Added}} added, −{{len .Removed}} removed, {{len .Moved}} moved. Your progress is kept.</div>{{end}}{{end}}
@@ -39,14 +40,14 @@
     {{template "step" (stepCtx $ .)}}{{end}}{{end}}
   </ol>
   {{else}}<p class="muted">No learning path yet. Generate one from your gaps.</p>{{end}}
+  <div id="regen-slot">{{with .Job}}{{template "job" .}}{{end}}</div>
   <div class="actions">
-    <form class="inline" hx-post="/profiles/{{.Profile.ID}}/path" action="/profiles/{{.Profile.ID}}/path" method="post" hx-indicator="#ind-regen" hx-disabled-elt="this, find button">
+    <form class="inline" hx-post="/profiles/{{.Profile.ID}}/path" action="/profiles/{{.Profile.ID}}/path" method="post" hx-target="#regen-slot" hx-swap="innerHTML" hx-disabled-elt="this, find button">
       <input type="hidden" name="base" value="{{if .HasPath}}{{.Path.Version}}{{else}}0{{end}}"><input type="hidden" name="ai" value="1">
       <button class="btn primary" type="submit">Regenerate with AI</button></form>
     <form class="inline" hx-post="/profiles/{{.Profile.ID}}/path" action="/profiles/{{.Profile.ID}}/path" method="post" hx-disabled-elt="this, find button">
       <input type="hidden" name="base" value="{{if .HasPath}}{{.Path.Version}}{{else}}0{{end}}"><input type="hidden" name="ai" value="0">
       <button class="btn secondary" type="submit">Regenerate (rules only)</button></form>
-    <span class="spinner htmx-indicator" id="ind-regen"><i></i>Asking the AI… this can take up to a minute</span>
   </div>
   {{if .HasPath}}
   <form class="debate-form" hx-post="/profiles/{{.Profile.ID}}/debate" action="/profiles/{{.Profile.ID}}/debate" method="post" hx-target="#debate-out" hx-swap="innerHTML" hx-indicator="#ind-debate" hx-disabled-elt="this, find button">
@@ -58,3 +59,14 @@
   <div id="debate-out"></div>
   {{end}}
 </section>{{end}}
+
+{{define "tiles"}}<div class="tiles">
+  <div class="tile"><span class="t-icon" aria-hidden="true">🔥</span><strong>{{.Streak}}</strong><span class="t-label">Streak <em>best {{.BestStreak}}</em></span></div>
+  <div class="tile"><span class="t-icon" aria-hidden="true">⏱</span><strong>{{studied .MinutesStudied}}</strong><span class="t-label">Minutes studied</span></div>
+  <div class="tile"><span class="t-icon" aria-hidden="true">🗺</span><strong>{{stagesCleared .}}/{{len .Stages}}</strong><span class="t-label">Stages cleared</span></div>
+  <div class="tile"><span class="t-icon" aria-hidden="true">🏅</span><strong>{{milestonesAchieved .}}/{{len .Milestones}}</strong><span class="t-label">Milestones</span></div>
+</div>{{end}}
+{{define "journeystrip"}}<div class="journey-strip">
+  <div class="strip-line"><span><span aria-hidden="true">🔥</span> {{if .Journey.Streak}}<strong>{{.Journey.Streak}}</strong>-day streak{{else}}No streak yet{{end}}</span><span><span aria-hidden="true">⏱</span> <strong>{{studied .Journey.MinutesStudied}}</strong> studied</span><span><span aria-hidden="true">🗺</span> <strong>{{stagesCleared .Journey}}/{{len .Journey.Stages}}</strong> stages</span><span class="spacer"></span><a href="/profiles/{{.Profile.ID}}/journey">Open your journey →</a></div>
+  <ol class="chips">{{range .Journey.Stages}}<li class="chip {{.State}}" title="{{skillName .SkillID}}">{{if eq (printf "%s" .State) "cleared"}}✓ {{end}}{{skillName .SkillID}}{{if eq (printf "%s" .State) "current"}} <span class="sr-only">(current)</span>{{else if eq (printf "%s" .State) "ahead"}} <span class="sr-only">(ahead)</span>{{end}}</li>{{end}}<li class="chip flag" aria-label="Finish line"><span aria-hidden="true">🏁</span></li></ol>
+</div>{{end}}

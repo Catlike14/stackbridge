@@ -143,3 +143,37 @@ func TestReorderRejectsBrokenPrerequisites(t *testing.T) {
 		t.Errorf("done prerequisite: %v", err)
 	}
 }
+
+func TestLeft(t *testing.T) {
+	tests := []struct {
+		name          string
+		minutes, done int
+		want          int
+	}{
+		{"untouched", 30, 0, 30},
+		{"part done", 30, 20, 10},
+		{"exactly done", 30, 30, 0},
+		{"shortened below progress", 15, 20, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := path.Step{Minutes: tc.minutes, DoneMinutes: tc.done}
+			if got := s.Left(); got != tc.want {
+				t.Errorf("Left() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNextAndTotalsUseProgress(t *testing.T) {
+	steps := sample()                               // a 30, b 40, c 50
+	steps[0].Minutes, steps[0].DoneMinutes = 15, 20 // shortened below its progress
+	steps[1].DoneMinutes = 25
+	next, ok := path.Next(steps)
+	if !ok || next.Key != "b" {
+		t.Errorf("Next = %q %v, want b (a has nothing left)", next.Key, ok)
+	}
+	if rem, _, _ := path.Totals(steps); rem != 0+15+50 {
+		t.Errorf("remaining = %d, want %d", rem, 65)
+	}
+}

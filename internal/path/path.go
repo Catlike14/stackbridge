@@ -53,7 +53,20 @@ type Step struct {
 	StackSpecific   bool
 	Status          Status
 	DoneAt          time.Time
+	// DoneMinutes is the study time recorded on the step so far. It is not
+	// stored with the step; the store fills it from Progress.
+	DoneMinutes int
+	// PartsDone counts the progress records added to the step so far. Like
+	// DoneMinutes it is filled by the store.
+	PartsDone int
 }
+
+// Left returns the minutes the step still has to be studied:
+// Minutes - DoneMinutes, never negative. A step that is still to do but has
+// nothing left (a Regenerate shortened it below its progress) counts as
+// finished: Next and Schedule skip it, and recording a part on it marks it
+// done with no extra minutes.
+func (s Step) Left() int { return max(0, s.Minutes-s.DoneMinutes) }
 
 // Path is a stored version of a learning path.
 type Path struct {
@@ -70,6 +83,33 @@ type Completion struct {
 	Key    string
 	Status Status
 	At     time.Time
+}
+
+// Progress is the study time recorded on one step key. It is stored per
+// profile and key, so it survives new path versions.
+type Progress struct {
+	Key     string
+	Minutes int
+	Parts   int
+	At      time.Time
+}
+
+// StudyKind says what a study log entry records.
+type StudyKind string
+
+// Study log entry kinds.
+const (
+	StudyPart StudyKind = "part"
+	StudyDone StudyKind = "done"
+	StudySkip StudyKind = "skip"
+)
+
+// StudyEntry is one line of the study log.
+type StudyEntry struct {
+	Key     string
+	Kind    StudyKind
+	Minutes int
+	At      time.Time
 }
 
 // Adjustment changes how a step is taken.

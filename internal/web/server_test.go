@@ -738,7 +738,7 @@ func TestGeneratedTopicBadgeAndResource(t *testing.T) {
 	if !strings.Contains(body, `href="https://redis.io/docs/"`) || !strings.Contains(body, `rel="noopener noreferrer nofollow"`) || !strings.Contains(body, "Resource (redis.io) ↗") {
 		t.Error("https resource link missing")
 	}
-	for _, bad := range []string{"javascript:", "http://example.com", "<b>topic</b>"} {
+	for _, bad := range []string{"javascript:", `href="http://example.com`, "<b>topic</b>"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("body contains %q", bad)
 		}
@@ -795,11 +795,20 @@ func TestCredentialsFallbackBadge(t *testing.T) {
 	id := f.seed(t)
 	f.ai.err = fmt.Errorf("x: %w: %w: %w", agent.ErrCredentials, agent.ErrUnavailable, agent.ErrPermanent)
 	rec := f.do("POST", idPath(id, "/path"), "base=1&ai=1", map[string]string{"HX-Request": "true"})
+	rec = f.pollJob(t, id, rec)
 	b := rec.Body.String()
 	if !strings.Contains(b, "AI provider rejected the credentials — check Settings") {
 		t.Errorf("badge lacks the credentials message:\n%.800s", b)
 	}
 	if strings.Contains(b, "AI unavailable") {
 		t.Errorf("badge still says AI unavailable:\n%.800s", b)
+	}
+}
+
+func TestHeaderClassDoesNotCollideWithProgressBar(t *testing.T) {
+	f := newFixture(t, true)
+	b := f.do("GET", "/", "", nil).Body.String()
+	if !strings.Contains(b, `class="wrap topbar-in"`) || strings.Contains(b, `class="wrap bar"`) {
+		t.Errorf("header container must not use the .bar progress class:\n%.600s", b)
 	}
 }

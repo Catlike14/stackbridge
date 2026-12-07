@@ -259,7 +259,7 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 		}
 	}
 	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: cfg.Demo, Log: log,
-		TopicsBudget: cfg.Deadline}
+		TopicsBudget: cfg.Deadline, AIDeadline: cfg.Deadline}
 
 	if cfg.Seed || cfg.SeedOnly {
 		id, err := svc.Seed(ctx)
@@ -307,9 +307,17 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	log.Info("shutting down")
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
+	// Job cancellation starts at once, in parallel with the HTTP drain, so
+	// running jobs do not wait for the server. Running jobs write to the
+	// store, which closes only after this function returns, so wait for both.
+	jobsDone := make(chan error, 1)
+	go func() { jobsDone <- svc.Shutdown(sctx) }()
 	if err := srv.Shutdown(sctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Warn("graceful shutdown incomplete; closing connections", "err", err)
 		_ = srv.Close()
+	}
+	if err := <-jobsDone; err != nil {
+		log.Warn("background jobs did not stop in time", "err", err)
 	}
 	return nil
 }

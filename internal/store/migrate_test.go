@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -251,5 +252,70 @@ func TestCopyExclusive(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "data" {
 		t.Fatalf("existing dst changed to %q", b)
+	}
+}
+
+func TestMigrateBackfillsStudyLog(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "v3.db")
+	// Build a v3 database: every migration before 0004, then old data.
+	entries, err := os.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "0004") || e.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("migrations", e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, string(b)); err != nil {
+			t.Fatalf("applying %s: %v", e.Name(), err)
+		}
+		v++
+	}
+	if v != 3 {
+		t.Fatalf("applied %d migrations, want 3", v)
+	}
+	for _, q := range []string{
+		fmt.Sprintf("PRAGMA user_version = %d", v),
+		`INSERT INTO profiles (id, name, years_experience, home_skill_id, goal_kind, goal_text, daily_minutes, created_at) VALUES (1, 'Ada', 5, 2, 'role', 'backend engineer', 60, '2026-01-01T00:00:00.000000000Z')`,
+		`INSERT INTO completions VALUES (1, 'k1', 'done', '2026-01-02T00:00:00.000000000Z')`,
+		`INSERT INTO completions VALUES (1, 'k2', 'skipped', '2026-01-03T00:00:00.000000000Z')`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("seeding v3 database: %v\n%s", err, q)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ctx, file)
+	if err != nil {
+		t.Fatalf("Open v3 database: %v", err)
+	}
+	defer s.Close()
+	got, err := s.StudyLog(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []path.StudyEntry{
+		{Key: "k1", Kind: path.StudyDone, At: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)},
+		{Key: "k2", Kind: path.StudySkip, At: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("StudyLog = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i].Key != want[i].Key || got[i].Kind != want[i].Kind || got[i].Minutes != 0 || !got[i].At.Equal(want[i].At) {
+			t.Errorf("entry %d = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }

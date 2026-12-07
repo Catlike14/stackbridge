@@ -1,0 +1,5 @@
+{{define "job"}}<div id="regen-job" class="job" role="status" hx-get="/profiles/{{.ProfileID}}/jobs/{{.JobID}}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML">
+  <span class="spinner"><i></i>The AI is working… you can keep using the page.</span>
+  <span class="muted">{{.Elapsed}} s</span>
+</div>{{end}}
+{{define "job_expired"}}<div id="regen-job" class="notice warn">This job has expired — reload</div>{{end}}

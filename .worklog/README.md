@@ -17,8 +17,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D1. Build in Go, out of Java / Kotlin / Go
 
-- **When:** day 4
-- **Area:** architecture
+- **When:** day 4 · **Area:** architecture
 - **Context:** Medium distance offered Java, Kotlin or Go; none is my home stack. Judges score how idiomatic the code is.
 - **Options considered:** Kotlin + Ktor; Java + Spring Boot; Go.
 - **Choice:** Go.
@@ -29,8 +28,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D2. Stdlib HTTP + html/template + htmx, no framework, no SPA
 
-- **When:** day 4
-- **Area:** interface
+- **When:** day 4 · **Area:** interface
 - **Context:** The demo video needs a UI; the judges read the Go code.
 - **Options considered:** chi/echo + templ; JSON API + React SPA; stdlib `net/http` (Go 1.22 routing patterns) + `html/template` + vendored htmx.
 - **Choice:** stdlib + htmx, with a JSON API that shares the same use-cases.
@@ -41,8 +39,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D3. LLM through headless CLIs behind a provider chain, with rule-based fallback
 
-- **When:** day 4
-- **Area:** agent setup
+- **When:** day 4 · **Area:** agent setup
 - **Context:** The first version targets logged-in Claude Code and Codex CLIs rather than an API key. Judges score how the agent feature behaves when an LLM call fails.
 - **Options considered:** Anthropic API key (not available); local Ollama (weak output, slow setup); shelling out to `claude -p` / `codex exec` with JSON Schema structured output.
 - **Choice:** `Completer` interface; chain claude → codex with per-attempt and total timeouts, one retry, domain validation of every answer, then a deterministic fallback. Every call goes to an agent run log; fault injection (error / timeout / garbage) can be switched on in the UI.
@@ -53,8 +50,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D4. SQLite with versioned paths and completions kept apart from versions
 
-- **When:** day 4
-- **Area:** data
+- **When:** day 4 · **Area:** data
 - **Context:** "Progress check" must say what happens when the path changes; progress must never be lost.
 - **Options considered:** JSON file; Postgres in Docker; SQLite (pure-Go driver).
 - **Choice:** SQLite; every regeneration or accepted reorder is a new path version; completions are stored per (profile, step key), outside the versions; saving checks the base version (optimistic locking).
@@ -65,8 +61,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D5. Run on the host, no Docker
 
-- **When:** day 4
-- **Area:** tooling
+- **When:** day 4 · **Area:** tooling
 - **Context:** Docker was considered for running the app and its tooling.
 - **Options considered:** Docker Compose for app and tooling; native Go toolchain.
 - **Choice:** native. `make run` is the only command needed.
@@ -77,8 +72,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D6. A small curriculum layer on top of the skill graph
 
-- **When:** day 4
-- **Area:** data
+- **When:** day 4 · **Area:** data
 - **Context:** `skills.json` is a shallow taxonomy: one "Golang" node, no levels, durations or prerequisites. A path of one step per skill would be useless.
 - **Options considered:** one step per skill; let the LLM invent all steps; a curated, embedded curriculum (topics per skill with level, minutes, prerequisites) and generic level steps for other skills.
 - **Choice:** gaps are graph skills; steps are curriculum topics (or generic "reach level N" steps). A transfer table gives the rule-based "skip what you know" fallback.
@@ -89,8 +83,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D7. Daily sessions that absorb missed days instead of a fixed calendar
 
-- **When:** day 4
-- **Area:** architecture
+- **When:** day 4 · **Area:** architecture
 - **Context:** The brief suggests "a path that fits into the 20 minutes before standup and still works after a day you missed".
 - **Options considered:** store a fixed calendar per path and mark missed sessions red; recompute sessions from "today" on every view, splitting long steps across days.
 - **Choice:** `path.Schedule` is a pure function of (open steps, daily budget, last activity, now, planned finish). It fills today's session first, splits long steps into parts, and reports missed days and how many days the finish date slipped.
@@ -101,8 +94,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D8. An agent that argues about the order, bounded by prerequisites
 
-- **When:** day 4
-- **Area:** agent setup
+- **When:** day 4 · **Area:** agent setup
 - **Context:** The brief suggests "an agent that argues with you about the order of the steps".
 - **Options considered:** free-form chat; the model returns a verdict, either defend (with reasons) or reorder (a full permutation of open steps), validated against prerequisites.
 - **Choice:** verdict + message + order, strictly validated (a permutation, prerequisites first, an identical order becomes "defend"). The user must accept a reorder; accepting saves a new path version with a diff.
@@ -115,8 +107,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D9. Anyone can run it: API providers, a Docker image and release binaries
 
-- **When:** before submission
-- **Area:** agent setup, tooling
+- **When:** before submission · **Area:** agent setup, tooling
 - **Context:** D3 only used headless CLIs and D5 ran on the host, because a container can't see a logged-in CLI. To let others self-host StackBridge it needs an install that works without Go and an AI that works with just an API key.
 - **Options considered:** only the Anthropic API; only an OpenAI-compatible API; both plus the existing CLIs. Source-only install; static binaries; a Docker image; a hosted service.
 - **Choice:** an `anthropic` provider on the official Go SDK (structured outputs, server-side fallbacks, SDK retries off) and an `openai` provider over stdlib `net/http` for any OpenAI-compatible server (OpenAI, Ollama, LM Studio, OpenRouter) with strict `json_schema`. A registry builds the chain from `STACKBRIDGE_PROVIDERS` (`auto` by default, `none`, or a list) and enables a provider only when its key or binary is present; keys come from the environment only and are never logged or rendered. A settings page shows the chain and tests each provider. Shipped as static binaries (linux, darwin, windows × amd64, arm64, with `SHA256SUMS`) and a distroless non-root image with a `/data` volume and a `healthcheck` subcommand; CI runs `make lint test race smoke`; a tag builds the release and a multi-arch image. MIT license.
@@ -127,8 +118,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D10. Optional single-user login, loopback by default, CSP and CSRF
 
-- **When:** before submission
-- **Area:** security
+- **When:** before submission · **Area:** security
 - **Context:** v0.1 had no auth. A self-hosted container is one `-p` flag away from the LAN.
 - **Options considered:** accounts and roles; a reverse-proxy-only story; one optional password plus a safe default.
 - **Choice:** `STACKBRIDGE_PASSWORD` enables an HMAC-signed session cookie and Basic auth for the API; the default listen address is `127.0.0.1:8080`, and a non-loopback address without a password refuses to start unless `STACKBRIDGE_ALLOW_NO_AUTH=1`. Cross-origin protection from `net/http`, a strict CSP (no inline script or style) and fault injection only behind a flag. A login limiter keyed by client address.
@@ -139,8 +129,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D11. Agent-written topics for skills without a curriculum
 
-- **When:** before submission
-- **Area:** agent features
+- **When:** before submission · **Area:** agent features
 - **Context:** D6's curriculum is hand-written for the demo skills; any other gap skill got one generic step.
 - **Options considered:** grow the hand-written curriculum; let the agent write topics on every regenerate; let it write them once per skill and store them.
 - **Choice:** Regenerate with AI asks the agent for 2–8 topics for up to three uncovered skills, validates them strictly (https-only links, bounded text, backward-only prerequisites), stores them per skill and reuses them. They carry an "AI topic" badge and can be deleted.
@@ -151,8 +140,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ### D12. Data you can take with you: migrations, backup, export, import, delete
 
-- **When:** before submission
-- **Area:** data
+- **When:** before submission · **Area:** data
 - **Context:** Self-hosters upgrade versions, move machines and expect to delete their data.
 - **Options considered:** copy the SQLite file only; a JSON export per profile; ad-hoc schema changes.
 - **Choice:** numbered embedded migrations tracked by `PRAGMA user_version` (a v0.1 database upgrades in place); `stackbridge backup` uses `VACUUM INTO`; a profile exports to and imports from JSON (`format_version` 1, one transaction, bounded sizes and lengths, catalog links taken from the catalog), and can be deleted.
@@ -161,8 +149,43 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Commits:** `6e1bd10`, `e8d1313`, `ba80f80`, `a85daa6`, `ff2fe68`
 - **Looking back:** Per-profile export is simpler to validate than a whole-database dump.
 
+## Journey release (v0.3.0)
+
+### D13. Progress, a study log and a journey page, with real work only
+
+- **When:** before submission · **Area:** product, data
+- **Context:** A path of 30 steps is easy to abandon. Progress inside a long step was lost, and nothing showed how far along you are.
+- **Options considered:** leave it as a checklist; points and badges; a journey built only from what was really done (stages, streak, milestones, history).
+- **Choice:** a per-step progress record and an append-only study log (part, done, skip). `internal/journey` is pure: stages are the skills of the path, the streak counts calendar days with a part or done entry, milestones are fixed rules, history merges versions and events. A journey page, a dashboard strip and notices when a stage or milestone is reached.
+- **Why:** motivation and a reason to come back, without fake points: every number comes from a logged action, and skipped work does not count as study time. Trade-off: the log needs care when statuses change (undo, skip).
+- **Agent's role:** Reviewers found zero-time milestones, an unstable history order and log entries without a time; each got a test.
+- **Commits:** `24ae745`, `a5c2001`, `45f7733`, `cb722b2`, `25db92b`, `5bd6a13`, `045c64c`, `fe2c2bf`, `0430ad6`
+- **Looking back:** Computing the journey from the log keeps it consistent after a regenerate. Clicks use a cheaper core without history.
+
+### D14. Study sessions as a calendar feed, not CalDAV
+
+- **When:** before submission · **Area:** integration
+- **Context:** Plans get followed when they sit in the calendar you already use.
+- **Options considered:** CalDAV server; a downloadable `.ics`; a subscribable `.ics` feed.
+- **Choice:** `internal/calendar` writes RFC 5545 by hand (CRLF, folding, up to 60 events). Events use floating local time at the profile's study time, so no time zone data is needed. A download sits behind login; the subscribe link carries a random per-profile token and is the only public route, with a "new link" button to rotate it.
+- **Why:** CalDAV means accounts, sync and a protocol server for one reader. A token link works with every calendar app. Trade-off: anyone with the link can read the plan, and only apps that can reach the server can subscribe.
+- **Agent's role:** Reviewers kept the token out of logs and fixed a hang on invalid UTF-8 in the feed.
+- **Commits:** `01ca84f`, `143e5b3`, `78e9a70`
+- **Looking back:** Same. The reachability limit is stated in the UI and the README.
+
+### D15. Regenerate with AI in the background, with in-memory jobs
+
+- **When:** before submission · **Area:** UX, architecture
+- **Context:** An AI regenerate takes 15 s or more; the page looked frozen.
+- **Options considered:** keep it synchronous; a persistent job queue; in-memory jobs polled by htmx.
+- **Choice:** `Service.StartRegenerate` runs one job per profile, detached from the request and bounded by a timeout. A "The AI is working..." panel polls every 2 s. Shutdown cancels and waits for jobs. The JSON API and the no-JS form stay synchronous.
+- **Why:** single process, single user: a queue would add a table and recovery code for no gain. A restart loses a running job, and the user clicks again. Trade-off: no job history.
+- **Agent's role:** Reviewers found that the panel vanished on re-render and polled forever for an unknown job; both fixed.
+- **Commits:** `ca187dd`, `3dc44b5`
+- **Looking back:** Same.
+
 ## Anything else
 
 - **How the agents worked:** Opus planned and reviewed. Each plan task went to a fresh Sonnet implementer, then a fresh reviewer (Opus for the agent chain and advisor), with fix rounds until clean. A final whole-repo review on Opus found 3 important issues, all fixed before submission. Codex reviewed adversarially twice: the design on day 4, and the finished code at the end (10 important findings, fixed in two rounds and re-checked by Codex; a few rare races are left as known limitations).
-- **Known limitations:** single user; auth is one optional password. Progress inside a step split across days isn't saved, so the next session restarts at part 1. The `codex` provider runs in a read-only sandbox that can still read local files. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. One intermediate commit (`ed8a5ac`) doesn't compile on its own; the next commit fixes it, and history was not rewritten.
-- **Next:** path history view; a published release and a second look at the limiter behind proxies.
+- **Known limitations:** single user; auth is one optional password. The `codex` provider runs in a read-only sandbox that can still read local files. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. A few intermediate commits (`ed8a5ac`, `d9f8247`, `b9913c2`) don't compile on their own; a later commit fixes each, and history was not rewritten.
+- **Next:** a published release; a second look at the limiter behind proxies; push reminders on top of the calendar feed.

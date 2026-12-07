@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -29,7 +31,22 @@ const (
 	maxTextLen     = 2000 // goal text, reasons and resources
 	maxListLen     = 500  // skills, requirements, overrides, completions
 	maxRequires    = 20   // prerequisites of one step
+	maxProgress    = 1000 // progress records
+	maxStudyLog    = 5000 // study log entries
 )
+
+// Years an imported time may have, in UTC. Later code formats times as
+// RFC3339 and parses them back, which fails outside this range.
+const (
+	minImportYear = 1970
+	maxImportYear = 9999
+)
+
+// importTime converts t to UTC and reports whether its UTC year is in range.
+func importTime(t time.Time) (time.Time, bool) {
+	u := t.UTC()
+	return u, u.Year() >= minImportYear && u.Year() <= maxImportYear
+}
 
 // Export is the portable JSON form of one profile: its skills, goal,
 // requirements, gap overrides, step completions and latest path. Generated
@@ -41,6 +58,9 @@ type Export struct {
 	Requirements  []ExportSkillLevel `json:"requirements"`
 	Overrides     ExportOverrides    `json:"overrides"`
 	Completions   []ExportCompletion `json:"completions"`
+	// Progress and StudyLog are optional on import: older files lack them.
+	Progress []ExportProgress   `json:"progress,omitempty"`
+	StudyLog []ExportStudyEntry `json:"study_log,omitempty"`
 	// Path is the latest path version; nil when the profile has none.
 	Path *ExportPath `json:"path"`
 }
@@ -65,6 +85,23 @@ type ExportProfile struct {
 	Skills          []ExportSkillLevel `json:"skills"`
 	Goal            ExportGoal         `json:"goal"`
 	DailyMinutes    int                `json:"daily_minutes"`
+	// StudyTime is "HH:MM"; empty (older files) means the default.
+	StudyTime string `json:"study_time,omitempty"`
+}
+
+// ExportProgress is the study time recorded on one step key.
+type ExportProgress struct {
+	Key     string `json:"key"`
+	Minutes int    `json:"minutes"`
+	Parts   int    `json:"parts"`
+}
+
+// ExportStudyEntry is one study log entry.
+type ExportStudyEntry struct {
+	Key     string         `json:"key"`
+	Kind    path.StudyKind `json:"kind"`
+	Minutes int            `json:"minutes"`
+	At      time.Time      `json:"at"`
 }
 
 // ExportOverrides are the gap overrides of an exported profile.
@@ -139,12 +176,20 @@ func (s *Service) Export(ctx context.Context, profileID int64) (Export, error) {
 	if err != nil {
 		return Export{}, fmt.Errorf("loading completions: %w", err)
 	}
+	prog, err := s.Store.Progress(ctx, profileID)
+	if err != nil {
+		return Export{}, fmt.Errorf("loading progress: %w", err)
+	}
+	logs, err := s.Store.StudyLog(ctx, profileID)
+	if err != nil {
+		return Export{}, fmt.Errorf("loading study log: %w", err)
+	}
 	e := Export{
 		FormatVersion: ExportFormatVersion,
 		ExportedAt:    s.now(ctx).UTC(),
 		Profile: ExportProfile{
 			Name: p.Name, YearsExperience: p.YearsExperience, HomeSkillID: p.HomeSkillID,
-			Skills: skillLevels(p.Skills), DailyMinutes: p.DailyMinutes,
+			Skills: skillLevels(p.Skills), DailyMinutes: p.DailyMinutes, StudyTime: p.StudyTime,
 			Goal: ExportGoal{Kind: p.Goal.Kind, Text: p.Goal.Text},
 		},
 		Requirements: make([]ExportSkillLevel, 0, len(reqs)),
@@ -157,8 +202,25 @@ func (s *Service) Export(ctx context.Context, profileID int64) (Export, error) {
 	for _, r := range ov.Add {
 		e.Overrides.Add = append(e.Overrides.Add, ExportSkillLevel{SkillID: r.SkillID, Level: r.Level})
 	}
+	// Capped so that Import accepts the file: the newest completions win.
+	if len(cs) > maxListLen {
+		cs = slices.Clone(cs)
+		slices.SortStableFunc(cs, func(a, b path.Completion) int { return b.At.Compare(a.At) })
+		cs = cs[:maxListLen]
+		slices.SortFunc(cs, func(a, b path.Completion) int { return strings.Compare(a.Key, b.Key) })
+	}
 	for _, c := range cs {
 		e.Completions = append(e.Completions, ExportCompletion{Key: c.Key, Status: c.Status, At: c.At})
+	}
+	for _, k := range slices.Sorted(maps.Keys(prog))[:min(len(prog), maxProgress)] {
+		e.Progress = append(e.Progress, ExportProgress{Key: k, Minutes: prog[k].Minutes, Parts: prog[k].Parts})
+	}
+	// The log is oldest first: keep the newest entries, still in that order.
+	if len(logs) > maxStudyLog {
+		logs = logs[len(logs)-maxStudyLog:]
+	}
+	for _, l := range logs {
+		e.StudyLog = append(e.StudyLog, ExportStudyEntry{Key: l.Key, Kind: l.Kind, Minutes: l.Minutes, At: l.At})
 	}
 	latest, err := s.Store.LatestPath(ctx, profileID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -204,6 +266,12 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 			return 0, invalid("%d %s, at most %d", n, what, maxListLen)
 		}
 	}
+	if n := len(e.Progress); n > maxProgress {
+		return 0, invalid("%d progress records, at most %d", n, maxProgress)
+	}
+	if n := len(e.StudyLog); n > maxStudyLog {
+		return 0, invalid("%d study log entries, at most %d", n, maxStudyLog)
+	}
 	if utf8.RuneCountInString(e.Profile.Name) > maxNameLen {
 		return 0, invalid("name longer than %d characters", maxNameLen)
 	}
@@ -212,7 +280,7 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 	}
 	p := profile.Profile{
 		Name: e.Profile.Name, YearsExperience: e.Profile.YearsExperience, HomeSkillID: e.Profile.HomeSkillID,
-		DailyMinutes: e.Profile.DailyMinutes, Goal: profile.Goal{Kind: e.Profile.Goal.Kind, Text: e.Profile.Goal.Text},
+		DailyMinutes: e.Profile.DailyMinutes, StudyTime: e.Profile.StudyTime, Goal: profile.Goal{Kind: e.Profile.Goal.Kind, Text: e.Profile.Goal.Text},
 	}
 	for _, sk := range e.Profile.Skills {
 		p.Skills = append(p.Skills, profile.SkillLevel{SkillID: sk.SkillID, Level: sk.Level})
@@ -259,7 +327,48 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 		if c.Key == "" || (c.Status != path.Done && c.Status != path.Skipped) {
 			return 0, invalid("completion %q has status %q", c.Key, c.Status)
 		}
-		cs = append(cs, path.Completion{Key: c.Key, Status: c.Status, At: c.At})
+		at, ok := importTime(c.At)
+		if !ok {
+			return 0, invalid("completion %q has a time outside %d..%d", c.Key, minImportYear, maxImportYear)
+		}
+		cs = append(cs, path.Completion{Key: c.Key, Status: c.Status, At: at})
+	}
+	progress := make([]path.Progress, 0, len(e.Progress))
+	seenProg := make(map[string]bool, len(e.Progress))
+	for _, pr := range e.Progress {
+		if pr.Key == "" || utf8.RuneCountInString(pr.Key) > maxNameLen {
+			return 0, invalid("progress key must be 1..%d characters", maxNameLen)
+		}
+		if seenProg[pr.Key] {
+			return 0, invalid("duplicate progress key %q", pr.Key)
+		}
+		seenProg[pr.Key] = true
+		if pr.Minutes < 0 || pr.Minutes > maxStepMinutes || pr.Parts < 0 || pr.Parts > maxStepMinutes {
+			return 0, invalid("progress %q has minutes or parts outside 0..%d", pr.Key, maxStepMinutes)
+		}
+		progress = append(progress, path.Progress{Key: pr.Key, Minutes: pr.Minutes, Parts: pr.Parts, At: s.now(ctx).UTC()})
+	}
+	studyLog := make([]path.StudyEntry, 0, len(e.StudyLog))
+	for _, l := range e.StudyLog {
+		if l.Key == "" || utf8.RuneCountInString(l.Key) > maxNameLen {
+			return 0, invalid("study log key must be 1..%d characters", maxNameLen)
+		}
+		switch l.Kind {
+		case path.StudyPart, path.StudyDone, path.StudySkip:
+		default:
+			return 0, invalid("study log entry %q has unknown kind %q", l.Key, l.Kind)
+		}
+		if l.Minutes < 0 || l.Minutes > maxStepMinutes {
+			return 0, invalid("study log entry %q has minutes outside 0..%d", l.Key, maxStepMinutes)
+		}
+		// A missing time can't be placed on a day. Future times are kept (a
+		// demo export can run ahead of the wall clock); the journey ignores
+		// entries after now, so they can't fake a streak.
+		at, ok := importTime(l.At)
+		if !ok {
+			return 0, invalid("study log entry %q needs a time between 1970 and 9999", l.Key)
+		}
+		studyLog = append(studyLog, path.StudyEntry{Key: l.Key, Kind: l.Kind, Minutes: l.Minutes, At: at})
 	}
 	var np *path.Path
 	if e.Path != nil {
@@ -269,7 +378,7 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 		}
 	}
 	ov := gap.Overrides{Add: requirements(e.Overrides.Add), Remove: append([]int(nil), e.Overrides.Remove...)}
-	id, err := s.Store.ImportProfile(ctx, &p, requirements(e.Requirements), ov, cs, np)
+	id, err := s.Store.ImportProfile(ctx, &p, requirements(e.Requirements), ov, cs, np, progress, studyLog)
 	if err != nil {
 		return 0, fmt.Errorf("importing profile: %w", err)
 	}
@@ -302,9 +411,17 @@ func (s *Service) importPath(ep ExportPath) (*path.Path, error) {
 		}
 		keys[st.Key] = true
 	}
-	np := &path.Path{Source: ep.Source, Provider: ep.Provider, CreatedAt: ep.CreatedAt}
+	created, ok := importTime(ep.CreatedAt)
+	if !ok {
+		return nil, invalid("created_at outside %d..%d", minImportYear, maxImportYear)
+	}
+	np := &path.Path{Source: ep.Source, Provider: ep.Provider, CreatedAt: created}
 	if ep.PlannedFinish != nil {
-		np.PlannedFinish = *ep.PlannedFinish
+		fin, ok := importTime(*ep.PlannedFinish)
+		if !ok {
+			return nil, invalid("planned_finish outside %d..%d", minImportYear, maxImportYear)
+		}
+		np.PlannedFinish = fin
 	}
 	for _, st := range ep.Steps {
 		if _, ok := s.Graph.Skill(st.SkillID); !ok {

@@ -57,6 +57,8 @@ func TestValidate(t *testing.T) {
 		{"no goal", func(p *Profile) { p.Goal = Goal{} }, false},
 		{"no home skill", func(p *Profile) { p.HomeSkillID = 0 }, false},
 		{"empty name", func(p *Profile) { p.Name = "  " }, true},
+		{"invalid UTF-8 name", func(p *Profile) { p.Name = "Bad\x80\x80" }, true},
+		{"invalid UTF-8 goal", func(p *Profile) { p.Goal.Text = "Go\xff" }, true},
 		{"negative years", func(p *Profile) { p.YearsExperience = -1 }, true},
 		{"too many years", func(p *Profile) { p.YearsExperience = 61 }, true},
 		{"unknown skill", func(p *Profile) { p.Skills[0].SkillID = 9999 }, true},
@@ -67,6 +69,11 @@ func TestValidate(t *testing.T) {
 		{"daily minutes 0", func(p *Profile) { p.DailyMinutes = 0 }, true},
 		{"daily minutes 241", func(p *Profile) { p.DailyMinutes = 241 }, true},
 		{"bad goal kind", func(p *Profile) { p.Goal.Kind = "wish" }, true},
+		{"study time 7:30", func(p *Profile) { p.StudyTime = "7:30" }, true},
+		{"study time 24:00", func(p *Profile) { p.StudyTime = "24:00" }, true},
+		{"study time 08:60", func(p *Profile) { p.StudyTime = "08:60" }, true},
+		{"study time ok", func(p *Profile) { p.StudyTime = "23:59" }, false},
+		{"study time empty", func(p *Profile) { p.StudyTime = "" }, false},
 		{"empty kind with text", func(p *Profile) { p.Goal = Goal{Text: "x"} }, true},
 	}
 	for _, tt := range tests {

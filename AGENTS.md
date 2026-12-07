@@ -34,6 +34,8 @@ internal/app      use-cases shared by HTML and JSON handlers
 internal/advisor  AI features (goal, transfer, debate, coach) + rule fallbacks
 internal/agent    LLM provider chain; Anthropic API, OpenAI-compatible and claude/codex CLI providers; registry; faults; run log types
 internal/store    SQLite (modernc.org/sqlite), embedded migrations, versioned paths, completions, backup
+internal/calendar RFC 5545 calendar feed writer (pure)
+internal/journey  stages, streak, milestones, history (pure)
 internal/path     path building, progress, diff, reorder, schedule (pure)
 internal/gap      gap analysis (pure)
 internal/catalog  embedded goals, curriculum, transfer tables (pure)

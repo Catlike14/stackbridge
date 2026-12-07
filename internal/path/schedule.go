@@ -22,9 +22,10 @@ type Session struct {
 
 // Plan is the daily schedule of the open steps of a path.
 type Plan struct {
-	// Today is the first session; it is empty when nothing is left to do.
+	// Today is the first session; it is empty when nothing is left to do
+	// today.
 	Today Session
-	// Upcoming holds the sessions of the following days.
+	// Upcoming holds the sessions of the following days, at most MaxUpcoming.
 	Upcoming []Session
 	// Finish is the date of the last session (today when there is none).
 	Finish time.Time
@@ -34,63 +35,86 @@ type Plan struct {
 	SlipDays int
 }
 
-// Schedule packs the open, non-skipped steps into daily sessions of budget
-// minutes (20 when budget <= 0), starting today in now's location. Steps are
-// split across days when they exceed the remaining budget. MissedDays and
-// SlipDays are 0 when lastActive or plannedFinish are zero. lastActive and
-// plannedFinish (usually stored in UTC) are converted to now's location before
-// taking calendar days, so all dates are compared in one zone.
+// MaxUpcoming bounds the sessions kept in Plan.Upcoming, so a huge path does
+// not allocate one session per day; Plan.Finish still covers the whole path.
+const MaxUpcoming = 366
+
+// ScheduleInput is what ScheduleWith plans from.
+type ScheduleInput struct {
+	// Steps are planned in order; only open, non-skipped steps with minutes
+	// left (Step.Left) are scheduled.
+	Steps []Step
+	// Budget is the daily study budget in minutes (DefaultBudget when <= 0).
+	Budget int
+	// LastActive is the latest activity; zero leaves MissedDays at 0.
+	LastActive time.Time
+	// Now fixes today and the location of every calendar day.
+	Now time.Time
+	// PlannedFinish is the finish date planned when the path was saved; zero
+	// leaves SlipDays at 0.
+	PlannedFinish time.Time
+	// StudiedToday is the minutes already studied today. Today's session gets
+	// only what is left of the budget; when nothing is left, Today is empty
+	// and planning starts tomorrow.
+	StudiedToday int
+}
+
+// Schedule is ScheduleWith with nothing studied today yet.
 func Schedule(steps []Step, budget int, lastActive, now, plannedFinish time.Time) Plan {
+	return ScheduleWith(ScheduleInput{
+		Steps: steps, Budget: budget, LastActive: lastActive, Now: now, PlannedFinish: plannedFinish,
+	})
+}
+
+// ScheduleWith packs the open steps into daily sessions of Budget minutes,
+// starting today in Now's location with the budget left after StudiedToday.
+// Steps are split across days when they exceed the remaining budget; part
+// numbers continue after PartsDone. Sessions are packed contiguously, so
+// Finish is computed from the total minutes, and at most MaxUpcoming
+// upcoming sessions are built. LastActive and PlannedFinish (usually stored
+// in UTC) are converted to Now's location before taking calendar days, so all
+// dates are compared in one zone.
+func ScheduleWith(in ScheduleInput) Plan {
+	budget := in.Budget
 	if budget <= 0 {
 		budget = DefaultBudget
 	}
-	today := calendarDay(now)
-	var sessions []Session
-	type loc struct{ session, item int }
-
-	cur := Session{Date: today}
-	flush := func() {
-		sessions = append(sessions, cur)
-		cur = Session{Date: today.AddDate(0, 0, len(sessions))}
-	}
-	var parts [][]loc // item locations of each split step
-	for _, s := range steps {
-		if s.Status != Todo || s.Mode == Skip || s.Minutes <= 0 {
+	today := calendarDay(in.Now)
+	// Day d covers the minutes [d*budget, (d+1)*budget) of a running clock
+	// that starts today after the minutes already studied.
+	pos := min(max(0, in.StudiedToday), budget)
+	start := pos
+	sessions := []Session{{Date: today}}
+	for _, s := range in.Steps {
+		left := s.Left()
+		if s.Status != Todo || s.Mode == Skip || left <= 0 {
 			continue
 		}
-		var locs []loc
-		for left := s.Minutes; left > 0; {
-			n := min(left, budget-cur.Minutes)
-			locs = append(locs, loc{len(sessions), len(cur.Items)})
-			cur.Items = append(cur.Items, SessionItem{Key: s.Key, Title: s.Title, Minutes: n, Part: len(locs)})
-			cur.Minutes += n
-			left -= n
-			if cur.Minutes == budget {
-				flush()
+		end := pos + left
+		first, last := pos/budget, (end-1)/budget
+		parts := s.PartsDone + last - first + 1
+		for d := first; d <= min(last, MaxUpcoming); d++ {
+			for len(sessions) <= d {
+				sessions = append(sessions, Session{Date: today.AddDate(0, 0, len(sessions))})
 			}
+			n := min(end, (d+1)*budget) - max(pos, d*budget)
+			sessions[d].Items = append(sessions[d].Items, SessionItem{
+				Key: s.Key, Title: s.Title, Minutes: n, Part: s.PartsDone + d - first + 1, Parts: parts,
+			})
+			sessions[d].Minutes += n
 		}
-		parts = append(parts, locs)
-	}
-	if len(cur.Items) > 0 {
-		sessions = append(sessions, cur)
-	}
-	for _, locs := range parts {
-		for _, l := range locs {
-			sessions[l.session].Items[l.item].Parts = len(locs)
-		}
+		pos = end
 	}
 
-	plan := Plan{Today: Session{Date: today}, Finish: today}
-	if len(sessions) > 0 {
-		plan.Today = sessions[0]
-		plan.Upcoming = sessions[1:]
-		plan.Finish = sessions[len(sessions)-1].Date
+	plan := Plan{Today: sessions[0], Upcoming: sessions[1:], Finish: today}
+	if pos > start {
+		plan.Finish = today.AddDate(0, 0, (pos-1)/budget)
 	}
-	if !lastActive.IsZero() {
-		plan.MissedDays = max(0, daysBetween(calendarDay(lastActive.In(now.Location())), today)-1)
+	if !in.LastActive.IsZero() {
+		plan.MissedDays = max(0, daysBetween(calendarDay(in.LastActive.In(in.Now.Location())), today)-1)
 	}
-	if !plannedFinish.IsZero() {
-		plan.SlipDays = max(0, daysBetween(calendarDay(plannedFinish.In(now.Location())), plan.Finish))
+	if !in.PlannedFinish.IsZero() {
+		plan.SlipDays = max(0, daysBetween(calendarDay(in.PlannedFinish.In(in.Now.Location())), plan.Finish))
 	}
 	return plan
 }

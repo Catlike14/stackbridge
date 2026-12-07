@@ -2,17 +2,20 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Catlike14/stackbridge/internal/advisor"
 	"github.com/Catlike14/stackbridge/internal/agent"
 	"github.com/Catlike14/stackbridge/internal/app"
 	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/journey"
 	"github.com/Catlike14/stackbridge/internal/path"
 	"github.com/Catlike14/stackbridge/internal/profile"
 	"github.com/Catlike14/stackbridge/internal/skillgraph"
@@ -49,10 +52,18 @@ type dashView struct {
 	Levels []profile.Level
 	// Notice is a one-off message shown on top of the dashboard.
 	Notice string
+	// NoticeKind is the CSS class of the notice ("ok" when empty).
+	NoticeKind string
 	// OOB makes the partial also refresh the #notice element out of band.
 	OOB bool
 	// Fallback is why the last AI call was replaced by rules, if it was.
 	Fallback string
+	// FeedURL is the calendar subscription URL shown in the Today card.
+	FeedURL string
+	// Journey feeds the strip at the top of the path card (no history).
+	Journey journey.Journey
+	// Job is the regenerate job panel, set while a job runs for the profile.
+	Job *jobView
 }
 
 // badge describes where an AI-assisted result came from.
@@ -111,7 +122,7 @@ func isHX(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
 func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status := statusFor(err)
 	if status == http.StatusInternalServerError {
-		s.log.Error("handler failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		s.log.Error("handler failed", "method", r.Method, "path", logPath(r), "err", err)
 	}
 	msg := userMessage(err)
 	var rerr error
@@ -166,7 +177,7 @@ func invalid(format string, a ...any) error {
 }
 
 // outcome is what a mutation tells the dashboard to show.
-type outcome struct{ notice, fallback string }
+type outcome struct{ notice, fallback, kind string }
 
 // mutate wraps a form action on one profile: parse, act, then answer with the
 // refreshed dashboard (htmx) or a redirect.
@@ -192,17 +203,23 @@ func (s *server) mutate(act func(ctx context.Context, id int64, r *http.Request)
 			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
 		}
-		v, err := s.dashView(r.Context(), id)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		v.Notice, v.Fallback, v.OOB = out.notice, out.fallback, true
-		s.draw(w, r, http.StatusOK, "dash", v)
+		s.drawDash(w, r, id, out)
 	}
 }
 
-func (s *server) dashView(ctx context.Context, id int64) (dashView, error) {
+// drawDash answers with the refreshed dashboard and the outcome's notice.
+func (s *server) drawDash(w http.ResponseWriter, r *http.Request, id int64, out outcome) {
+	v, err := s.dashView(r, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	v.Notice, v.NoticeKind, v.Fallback, v.OOB = out.notice, out.kind, out.fallback, true
+	s.draw(w, r, http.StatusOK, "dash", v)
+}
+
+func (s *server) dashView(r *http.Request, id int64) (dashView, error) {
+	ctx := r.Context()
 	d, err := s.svc.Dashboard(ctx, id)
 	if err != nil {
 		return dashView{}, err
@@ -211,8 +228,20 @@ func (s *server) dashView(ctx context.Context, id int64) (dashView, error) {
 		base: s.base(d.Profile.Name), Dashboard: d, Goals: s.svc.Catalog.Goals(),
 		Skills: s.svc.Graph.All(), Levels: levels,
 	}
+	tok, err := s.svc.CalendarToken(ctx, id)
+	if err != nil {
+		return dashView{}, err
+	}
+	v.FeedURL = s.feedURL(r, tok)
+	if v.Journey, err = s.svc.JourneyCore(ctx, id); err != nil {
+		return dashView{}, err
+	}
 	if s.opts.Demo && d.ClockOffset > 0 {
 		v.Simulated = d.Today.Format("Mon 2 Jan")
+	}
+	if j, ok := s.svc.RunningJob(id); ok {
+		jv := s.jobView(j)
+		v.Job = &jv
 	}
 	return v, nil
 }
@@ -256,12 +285,17 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	v, err := s.dashView(r.Context(), id)
+	v, err := s.dashView(r, id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	v.Notice = r.URL.Query().Get("notice")
+	if strings.HasPrefix(v.Notice, "🎉") || strings.HasPrefix(v.Notice, "🏅") {
+		v.NoticeKind = kindCelebrate
+	} else if strings.HasPrefix(v.Notice, "⚠") {
+		v.NoticeKind = "warn"
+	}
 	s.draw(w, r, http.StatusOK, "dashboard", v)
 }
 
@@ -296,6 +330,9 @@ func (s *server) profileFromForm(r *http.Request, p profile.Profile) (profile.Pr
 	}
 	if p.DailyMinutes, err = formInt(r, "daily", "daily minutes"); err != nil {
 		return p, err
+	}
+	if st := strings.TrimSpace(r.FormValue("study_time")); st != "" {
+		p.StudyTime = st
 	}
 	p.HomeSkillID = 0
 	if home := strings.TrimSpace(r.FormValue("home")); home != "" {
@@ -411,21 +448,116 @@ func (s *server) removeGapPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) regeneratePage(w http.ResponseWriter, r *http.Request) {
+	if isHX(r) && truthy(r.FormValue("ai")) {
+		s.startRegenerate(w, r)
+		return
+	}
 	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
-		base := 0
-		if v := strings.TrimSpace(r.FormValue("base")); v != "" {
-			n, err := strconv.Atoi(v)
-			if err != nil {
-				return outcome{}, invalid("base must be a number")
-			}
-			base = n
+		base, err := regenBase(r)
+		if err != nil {
+			return outcome{}, err
 		}
 		res, err := s.svc.Regenerate(ctx, id, base, truthy(r.FormValue("ai")))
-		if res.Fallback != "" {
-			return outcome{fallback: res.Fallback, notice: fallbackText(res.Fallback) + ". Showing rule-based result."}, err
-		}
-		return outcome{}, err
+		return regenOutcome(res), err
 	})(w, r)
+}
+
+// regenBase reads the "base" form value (0 when absent).
+func regenBase(r *http.Request) (int, error) {
+	v := strings.TrimSpace(r.FormValue("base"))
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, invalid("base must be a number")
+	}
+	return n, nil
+}
+
+// regenOutcome is the notice a Regenerate result shows; the synchronous and
+// the background paths share it.
+func regenOutcome(res app.Regenerated) outcome {
+	if res.Fallback != "" {
+		return outcome{fallback: res.Fallback, kind: "warn", notice: "⚠ " + fallbackText(res.Fallback) + ". Showing rule-based result."}
+	}
+	return outcome{}
+}
+
+// jobView is the data of the "job" panel.
+type jobView struct {
+	ProfileID int64
+	JobID     string
+	Elapsed   int
+}
+
+// startRegenerate starts the background job and answers with its panel.
+func (s *server) startRegenerate(w http.ResponseWriter, r *http.Request) {
+	id, err := profileID(r)
+	if err == nil {
+		err = parseForm(w, r)
+	}
+	base := 0
+	if err == nil {
+		base, err = regenBase(r)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if _, err := s.svc.Profile(r.Context(), id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	j, err := s.svc.StartRegenerate(r.Context(), id, base)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.draw(w, r, http.StatusOK, "job", s.jobView(j))
+}
+
+func (s *server) jobView(j app.Job) jobView {
+	return jobView{ProfileID: j.ProfileID, JobID: j.ID, Elapsed: int(j.Elapsed(s.svc.Clock()) / time.Second)}
+}
+
+// jobPage answers the polling request of the job panel: the panel while the
+// job runs, the whole dashboard once it ended.
+func (s *server) jobPage(w http.ResponseWriter, r *http.Request) {
+	id, err := profileID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	j, ok := s.svc.Job(id, r.PathValue("job"))
+	if _, perr := s.svc.Profile(r.Context(), id); errors.Is(perr, store.ErrNotFound) {
+		ok = false // the profile is gone: the job result has nowhere to go
+	}
+	if !ok {
+		// htmx does not swap error statuses, so the panel only learns that the
+		// job is gone when the answer is 200.
+		status := http.StatusNotFound
+		if isHX(r) {
+			status = http.StatusOK
+		}
+		s.draw(w, r, status, "job_expired", nil)
+		return
+	}
+	if j.State == app.JobRunning {
+		s.draw(w, r, http.StatusOK, "job", s.jobView(j))
+		return
+	}
+	out := regenOutcome(j.Result)
+	if j.Err != nil {
+		out = outcome{notice: userMessage(j.Err), kind: "warn"}
+		if statusFor(j.Err) == http.StatusInternalServerError {
+			s.log.Error("background regenerate failed", "profile", id, "job", j.ID, "err", j.Err)
+			out.kind = "error"
+		}
+	}
+	w.Header().Set("HX-Retarget", "#dash")
+	w.Header().Set("HX-Reswap", "outerHTML")
+	s.drawDash(w, r, id, out)
 }
 
 func truthy(v string) bool { return v == "1" || v == "true" || v == "on" }
@@ -444,7 +576,22 @@ func (s *server) stepPage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return outcome{}, err
 		}
-		return outcome{}, s.svc.SetStepStatus(ctx, id, r.PathValue("key"), st)
+		return s.celebrate(ctx, id, func() error {
+			return s.svc.SetStepStatus(ctx, id, r.PathValue("key"), st)
+		})
+	})(w, r)
+}
+
+func (s *server) progressPage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		minutes, err := formInt(r, "minutes", "minutes")
+		if err != nil {
+			return outcome{}, err
+		}
+		return s.celebrate(ctx, id, func() error {
+			_, err := s.svc.CompletePart(ctx, id, r.PathValue("key"), minutes)
+			return err
+		})
 	})(w, r)
 }
 

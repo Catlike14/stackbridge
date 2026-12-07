@@ -4,7 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 0.2.0 self-hosting release
+## [Unreleased] - 0.3.0 journey release
+
+### Added
+
+- Progress inside a step split across days: a Done button per session part, `done_minutes` on
+  steps and `POST /api/v1/profiles/{id}/steps/{key}/progress`.
+- Study log and study time per profile (default 08:30).
+- Calendar feed of the study sessions: a `.ics` download and a subscribe link with a secret
+  token that can be rotated. The link is the only public route.
+- Regenerate with AI runs in the background in the web UI, with a polled progress panel; the
+  JSON API stays synchronous.
+- Journey page with stages, streak, milestones and history, a strip on the path card, and
+  notices when a stage or milestone is reached.
+- Profile export and import carry study time, progress and the study log (`format_version`
+  stays 1; the calendar token is never exported).
+- Migration 0004, `internal/calendar` and `internal/journey`.
+
+### Changed
+
+- A plain Done on a step with progress keeps the recorded progress.
+- Today's study budget accounts for the study already done today.
+- Missed days agree with the streak, and study log entries dated in the future are ignored.
+- Progress updates are atomic, so concurrent requests no longer lose minutes.
+- The calendar and the dashboard stay bounded for very large paths.
+- HTML pages and fragments are sent with `Cache-Control: private, no-store`, and every response
+  with `Referrer-Policy: no-referrer`, so the calendar token is not cached or leaked.
+
+## [0.2.0] - self-hosting release (untagged)
 
 ### Added
 

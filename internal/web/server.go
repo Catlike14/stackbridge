@@ -68,14 +68,20 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/import", s.importProfilePage)
 	mux.HandleFunc("POST /profiles/{id}/delete", s.deleteProfilePage)
 	mux.HandleFunc("GET /profiles/{id}", s.dashboardPage)
+	mux.HandleFunc("GET /profiles/{id}/journey", s.journeyPage)
 	mux.HandleFunc("POST /profiles/{id}", s.updateProfilePage)
 	mux.HandleFunc("POST /profiles/{id}/goal", s.goalPage)
 	mux.HandleFunc("POST /profiles/{id}/gaps", s.addGapPage)
 	mux.HandleFunc("POST /profiles/{id}/gaps/{skill}/remove", s.removeGapPage)
 	mux.HandleFunc("POST /profiles/{id}/path", s.regeneratePage)
+	mux.HandleFunc("GET /profiles/{id}/jobs/{job}", s.jobPage)
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}", s.stepPage)
 	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
 	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)
+	mux.HandleFunc("POST /profiles/{id}/steps/{key}/progress", s.progressPage)
+	mux.HandleFunc("GET /profiles/{id}/calendar.ics", s.calendarDownload)
+	mux.HandleFunc("POST /profiles/{id}/calendar/rotate", s.calendarRotate)
+	mux.HandleFunc("GET /calendar/{file}", s.calendarFeed)
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}/coach", s.coachPage)
 	if s.opts.Demo {
 		mux.HandleFunc("POST /demo/advance", s.demoAdvance)
@@ -111,6 +117,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/profiles/{id}/path", s.apiPath)
 	mux.HandleFunc("POST /api/v1/profiles/{id}/path", s.apiRegenerate)
 	mux.HandleFunc("PUT /api/v1/profiles/{id}/steps/{key}", s.apiStep)
+	mux.HandleFunc("POST /api/v1/profiles/{id}/steps/{key}/progress", s.apiProgress)
 	mux.HandleFunc("POST /api/v1/profiles/{id}/debate", s.apiDebate)
 	mux.HandleFunc("GET /api/v1/skills", s.apiSkills)
 	mux.HandleFunc("DELETE /api/v1/skills/{id}/topics", s.apiDeleteTopics)
@@ -137,7 +144,7 @@ func logMiddleware(log *slog.Logger, next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		log.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status,
+		log.Info("request", "method", r.Method, "path", logPath(r), "status", sw.status,
 			"duration", time.Since(start).Round(time.Millisecond))
 	})
 }
@@ -149,7 +156,7 @@ func recoverMiddleware(log *slog.Logger, next http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				log.Error("panic in handler", "method", r.Method, "path", r.URL.Path, "panic", fmt.Sprint(v))
+				log.Error("panic in handler", "method", r.Method, "path", logPath(r), "panic", fmt.Sprint(v))
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 			}
 		}()

@@ -10,7 +10,7 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="wrap bar">
+  <div class="wrap topbar-in">
     <a class="brand" href="/">Stack<span>Bridge</span></a>
     {{if not .Bare}}<nav><a href="/">Profiles</a><a href="/agent">Agent log</a><a href="/settings">Settings</a>{{if .Authed}}<form class="inline" method="post" action="/logout"><button class="btn ghost small" type="submit">Log out</button></form>{{end}}</nav>{{end}}
   </div>

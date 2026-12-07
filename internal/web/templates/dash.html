@@ -1,6 +1,6 @@
-{{define "dash"}}{{if .OOB}}<div id="notice" hx-swap-oob="true">{{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}</div>{{end}}
+{{define "dash"}}{{if .OOB}}<div id="notice" hx-swap-oob="true">{{if .Notice}}<div class="notice {{if .NoticeKind}}{{.NoticeKind}}{{else}}ok{{end}}">{{.Notice}}</div>{{end}}</div>{{end}}
 <div id="dash" hx-target="#dash" hx-swap="outerHTML">
-{{if and .Notice (not .OOB)}}<div class="notice ok">{{.Notice}}</div>{{end}}
+{{if and .Notice (not .OOB)}}<div class="notice {{if .NoticeKind}}{{.NoticeKind}}{{else}}ok{{end}}">{{.Notice}}</div>{{end}}
 <datalist id="skills">{{range .Skills}}<option value="{{.Name}}">{{end}}</datalist>
 <section class="card" id="profile">
   <h2>Skill profile</h2>
@@ -13,6 +13,7 @@
     <label>Years of experience<input name="years" type="number" min="0" value="{{.Profile.YearsExperience}}"></label>
     <label>Home stack<input name="home" list="skills" value="{{if .Profile.HomeSkillID}}{{skillName .Profile.HomeSkillID}}{{end}}"></label>
     <label>Minutes per day<input name="daily" type="number" min="5" value="{{.Profile.DailyMinutes}}"></label>
+    <label>Study time<input name="study_time" type="time" value="{{.Profile.StudyTime}}"></label>
     <div class="full"><h3>Skills</h3>
       {{range .Profile.Skills}}{{$cur := .Level}}<div class="row"><input name="skill" list="skills" value="{{skillName .SkillID}}"><select name="level"><option value="0">Remove</option>{{range $.Levels}}<option value="{{printf "%d" .}}" {{if eq . $cur}}selected{{end}}>{{levelName .}}</option>{{end}}</select></div>{{end}}
       <div class="row new"><input name="skill" list="skills" placeholder="Add a skill…"><select name="level">{{range .Levels}}<option value="{{printf "%d" .}}" {{if eq (printf "%d" .) "3"}}selected{{end}}>{{levelName .}}</option>{{end}}</select></div>

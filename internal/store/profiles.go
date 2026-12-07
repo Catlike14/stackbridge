@@ -21,9 +21,9 @@ func (s *Store) CreateProfile(ctx context.Context, p *profile.Profile) error {
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO profiles (name, years_experience, home_skill_id, goal_kind, goal_text, daily_minutes, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.Name, p.YearsExperience, p.HomeSkillID, string(p.Goal.Kind), p.Goal.Text, p.DailyMinutes, fmtTime(now))
+		`INSERT INTO profiles (name, years_experience, home_skill_id, goal_kind, goal_text, daily_minutes, study_time, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.YearsExperience, p.HomeSkillID, string(p.Goal.Kind), p.Goal.Text, p.DailyMinutes, studyTime(p.StudyTime), fmtTime(now))
 	if err != nil {
 		return fmt.Errorf("inserting profile: %w", err)
 	}
@@ -37,7 +37,7 @@ func (s *Store) CreateProfile(ctx context.Context, p *profile.Profile) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("creating profile: %w", err)
 	}
-	p.ID, p.CreatedAt = id, now
+	p.ID, p.CreatedAt, p.StudyTime = id, now, studyTime(p.StudyTime)
 	return nil
 }
 
@@ -52,8 +52,16 @@ func insertSkills(ctx context.Context, tx *sql.Tx, id int64, skills []profile.Sk
 	return nil
 }
 
+// studyTime returns t, or the default when t is empty.
+func studyTime(t string) string {
+	if t == "" {
+		return profile.DefaultStudyTime
+	}
+	return t
+}
+
 // UpdateProfile replaces the stored name, experience, home skill, daily
-// minutes and skills of p.ID. The goal is not touched: use SetGoal, so a
+// minutes, study time (kept when p.StudyTime is empty) and skills of p.ID. The goal is not touched: use SetGoal, so a
 // profile edit cannot undo a goal change made meanwhile.
 func (s *Store) UpdateProfile(ctx context.Context, p profile.Profile) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -63,8 +71,8 @@ func (s *Store) UpdateProfile(ctx context.Context, p profile.Profile) error {
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE profiles SET name = ?, years_experience = ?, home_skill_id = ?,
-		 daily_minutes = ? WHERE id = ?`,
-		p.Name, p.YearsExperience, p.HomeSkillID, p.DailyMinutes, p.ID)
+		 daily_minutes = ?, study_time = COALESCE(NULLIF(?, ''), study_time) WHERE id = ?`,
+		p.Name, p.YearsExperience, p.HomeSkillID, p.DailyMinutes, p.StudyTime, p.ID)
 	if err != nil {
 		return fmt.Errorf("updating profile: %w", err)
 	}
@@ -85,14 +93,14 @@ func (s *Store) UpdateProfile(ctx context.Context, p profile.Profile) error {
 	return nil
 }
 
-const profileCols = `id, name, years_experience, home_skill_id, goal_kind, goal_text, daily_minutes, created_at`
+const profileCols = `id, name, years_experience, home_skill_id, goal_kind, goal_text, daily_minutes, study_time, created_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanProfile(row scanner) (profile.Profile, error) {
 	var p profile.Profile
 	var kind, created string
-	if err := row.Scan(&p.ID, &p.Name, &p.YearsExperience, &p.HomeSkillID, &kind, &p.Goal.Text, &p.DailyMinutes, &created); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.YearsExperience, &p.HomeSkillID, &kind, &p.Goal.Text, &p.DailyMinutes, &p.StudyTime, &created); err != nil {
 		return profile.Profile{}, err
 	}
 	p.Goal.Kind = profile.GoalKind(kind)
