@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"slices"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -46,7 +49,8 @@ func NewAnthropicAPI(model, effort string, opts ...option.RequestOption) *Anthro
 	if effort == "" {
 		effort = defaultAnthropicEffort
 	}
-	opts = append([]option.RequestOption{option.WithMaxRetries(0)}, opts...)
+	// Last, so a caller option can never turn SDK retries back on.
+	opts = append(slices.Clone(opts), option.WithMaxRetries(0))
 	return &AnthropicAPI{Model: model, Effort: effort, client: anthropic.NewClient(opts...)}
 }
 
@@ -64,8 +68,8 @@ type anthropicReply struct {
 // Complete implements Completer.
 func (a *AnthropicAPI) Complete(ctx context.Context, req Request) (Completion, error) {
 	var schema map[string]any
-	if err := json.Unmarshal(req.Schema, &schema); err != nil {
-		return Completion{}, fmt.Errorf("anthropic: schema is not a JSON object: %w", ErrInvalidOutput)
+	if err := json.Unmarshal(req.Schema, &schema); err != nil || schema == nil {
+		return Completion{}, fmt.Errorf("anthropic: invalid request schema: %w: %w", ErrUnavailable, ErrPermanent)
 	}
 	var (
 		reply anthropicReply
@@ -170,10 +174,32 @@ func mapAnthropicError(ctx context.Context, err error) error {
 		case http.StatusBadRequest, http.StatusNotFound:
 			return fmt.Errorf("anthropic: AI provider rejected the request: %w: %w", ErrUnavailable, ErrPermanent)
 		case http.StatusTooManyRequests, 529:
-			return fmt.Errorf("anthropic: AI provider is busy: %w", ErrUnavailable)
+			return fmt.Errorf("anthropic: AI provider is busy%s: %w", requestIDSuffix(apierr), ErrUnavailable)
 		default:
-			return fmt.Errorf("anthropic: AI provider failed (status %d): %w", apierr.StatusCode, ErrUnavailable)
+			return fmt.Errorf("anthropic: AI provider failed (status %d)%s: %w", apierr.StatusCode, requestIDSuffix(apierr), ErrUnavailable)
 		}
 	}
-	return fmt.Errorf("anthropic: AI provider could not be reached: %w", ErrUnavailable)
+	return fmt.Errorf("anthropic: AI provider could not be reached (%s): %w", networkCause(err), ErrUnavailable)
+}
+
+// requestIDSuffix returns " (request_id X)" when the API sent a request ID.
+func requestIDSuffix(e *anthropic.Error) string {
+	if e.RequestID == "" {
+		return ""
+	}
+	return " (request_id " + e.RequestID + ")"
+}
+
+// networkCause describes a transport error without URLs, keys or bodies.
+func networkCause(err error) string {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		inner := uerr.Unwrap()
+		var oerr *net.OpError
+		if errors.As(inner, &oerr) {
+			return fmt.Sprintf("%s: %s %s", uerr.Op, oerr.Op, oerr.Err)
+		}
+		return fmt.Sprintf("%s: %T", uerr.Op, inner)
+	}
+	return fmt.Sprintf("%T", err)
 }

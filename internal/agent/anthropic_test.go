@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,9 @@ import (
 )
 
 const anthropicSchema = `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`
+
+// anthropicSchemaCompact is the schema as re-marshalled from a map (sorted keys).
+const anthropicSchemaCompact = `{"additionalProperties":false,"properties":{"ok":{"type":"boolean"}},"required":["ok"],"type":"object"}`
 
 func anthropicBody(stop, text string) string {
 	content := `[]`
@@ -44,6 +48,9 @@ func TestAnthropicAPI(t *testing.T) {
 		{name: "no text", model: "claude-haiku-5-5", status: 200, body: anthropicBody("end_turn", ""), wantErrs: []error{ErrInvalidOutput}},
 		{name: "401", model: "claude-haiku-5-5", status: 401, body: `{"type":"error","error":{"type":"authentication_error","message":"bad"}}`, wantErrs: []error{ErrUnavailable, ErrPermanent}},
 		{name: "400", model: "claude-haiku-5-5", status: 400, body: `{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`, wantErrs: []error{ErrUnavailable, ErrPermanent}},
+		{name: "403", model: "claude-haiku-5-5", status: 403, body: `{"type":"error","error":{"type":"permission_error","message":"no"}}`, wantErrs: []error{ErrUnavailable, ErrPermanent}},
+		{name: "404", model: "claude-haiku-5-5", status: 404, body: `{"type":"error","error":{"type":"not_found_error","message":"no"}}`, wantErrs: []error{ErrUnavailable, ErrPermanent}},
+		{name: "429", model: "claude-haiku-5-5", status: 429, body: `{"type":"error","error":{"type":"rate_limit_error","message":"slow"}}`, wantErrs: []error{ErrUnavailable}, notErrs: []error{ErrPermanent}},
 		{name: "529", model: "claude-haiku-5-5", status: 529, body: `{"type":"error","error":{"type":"overloaded_error","message":"busy"}}`, wantErrs: []error{ErrUnavailable}, notErrs: []error{ErrPermanent}},
 		{name: "500", model: "claude-haiku-5-5", status: 500, body: `{"type":"error","error":{"type":"api_error","message":"x"}}`, wantErrs: []error{ErrUnavailable}, notErrs: []error{ErrPermanent}},
 	}
@@ -85,12 +92,20 @@ func TestAnthropicAPI(t *testing.T) {
 			if string(got.Output) != tt.wantOut || got.Usage != (Usage{InputTokens: 11, OutputTokens: 7}) {
 				t.Errorf("got %s %+v", got.Output, got.Usage)
 			}
-			if gotBody["model"] != tt.model || gotBody["system"] == nil {
+			if gotBody["model"] != tt.model {
 				t.Errorf("body = %v", gotBody)
+			}
+			sys, _ := gotBody["system"].([]any)
+			if len(sys) != 1 || sys[0].(map[string]any)["text"] != "sys" {
+				t.Errorf("system = %v", gotBody["system"])
+			}
+			if gotPath != "/v1/messages" {
+				t.Errorf("path = %s, want /v1/messages", gotPath)
 			}
 			oc, _ := gotBody["output_config"].(map[string]any)
 			f, _ := oc["format"].(map[string]any)
-			if oc["effort"] != "low" || f["type"] != "json_schema" || f["schema"] == nil {
+			gotSchema, _ := json.Marshal(f["schema"])
+			if oc["effort"] != "low" || f["type"] != "json_schema" || string(gotSchema) != anthropicSchemaCompact {
 				t.Errorf("output_config = %v", oc)
 			}
 			if _, ok := gotBody["thinking"]; ok {
@@ -109,6 +124,7 @@ func TestAnthropicAPI(t *testing.T) {
 
 func TestAnthropicAPITimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case <-r.Context().Done():
 		case <-time.After(2 * time.Second):
@@ -128,5 +144,58 @@ func TestAnthropicAPIDefaults(t *testing.T) {
 	p := NewAnthropicAPI("", "")
 	if p.Model != "claude-opus-5-5" || p.Effort != "low" || p.Name() != "anthropic" {
 		t.Errorf("got %q %q %q", p.Model, p.Effort, p.Name())
+	}
+}
+
+func TestAnthropicAPIBadSchema(t *testing.T) {
+	p := NewAnthropicAPI("", "", option.WithBaseURL("http://127.0.0.1:1"), option.WithAPIKey("test-key"))
+	for _, schema := range []string{"", "null", "[1]", "{"} {
+		_, err := p.Complete(context.Background(), Request{Prompt: "hi", Schema: json.RawMessage(schema)})
+		if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrPermanent) || !strings.Contains(err.Error(), "invalid request schema") {
+			t.Errorf("schema %q: err = %v", schema, err)
+		}
+	}
+}
+
+func TestAnthropicAPINoRetries(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("request-id", "req_abc")
+		w.WriteHeader(529)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"busy"}}`)
+	}))
+	defer srv.Close()
+	p := NewAnthropicAPI("claude-haiku-5-5", "", option.WithBaseURL(srv.URL), option.WithAPIKey("test-key"), option.WithMaxRetries(5))
+	_, err := p.Complete(context.Background(), Request{Prompt: "hi", Schema: json.RawMessage(anthropicSchema)})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("server hit %d times, want 1", n)
+	}
+	if !strings.Contains(err.Error(), "request_id req_abc") {
+		t.Errorf("no request id in %v", err)
+	}
+}
+
+func TestAnthropicAPITransport(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	p := NewAnthropicAPI("claude-haiku-5-5", "", option.WithBaseURL(url), option.WithAPIKey("test-key"))
+	_, err := p.Complete(context.Background(), Request{Prompt: "hi", Schema: json.RawMessage(anthropicSchema)})
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrPermanent) {
+		t.Errorf("unreachable: err = %v", err)
+	}
+	if err != nil && (strings.Contains(err.Error(), "test-key") || strings.Contains(err.Error(), url)) {
+		t.Errorf("error leaks details: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = p.Complete(ctx, Request{Prompt: "hi", Schema: json.RawMessage(anthropicSchema)})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: err = %v", err)
 	}
 }
