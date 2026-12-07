@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
+	"strings"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -49,8 +52,9 @@ func NewAnthropicAPI(model, effort string, opts ...option.RequestOption) *Anthro
 	if effort == "" {
 		effort = defaultAnthropicEffort
 	}
-	// Last, so a caller option can never turn SDK retries back on.
-	opts = append(slices.Clone(opts), option.WithMaxRetries(0))
+	// Last, so a caller option can never turn SDK retries back on or replace
+	// the guarded HTTP client.
+	opts = append(slices.Clone(opts), option.WithMaxRetries(0), option.WithHTTPClient(newGuardedClient()))
 	return &AnthropicAPI{Model: model, Effort: effort, client: anthropic.NewClient(opts...)}
 }
 
@@ -167,10 +171,16 @@ func mapAnthropicError(ctx context.Context, err error) error {
 		return fmt.Errorf("anthropic: %w", ctx.Err())
 	}
 	var apierr *anthropic.Error
+	switch {
+	case errors.Is(err, errBodyTooLarge):
+		return fmt.Errorf("anthropic: response too large: %w", ErrInvalidOutput)
+	case errors.Is(err, errRedirect):
+		return fmt.Errorf("anthropic: AI provider sent a redirect: %w: %w", ErrUnavailable, ErrPermanent)
+	}
 	if errors.As(err, &apierr) {
 		switch apierr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return fmt.Errorf("anthropic: AI provider rejected the credentials: %w: %w", ErrUnavailable, ErrPermanent)
+			return fmt.Errorf("anthropic: AI provider rejected the credentials: %w: %w: %w", ErrCredentials, ErrUnavailable, ErrPermanent)
 		case http.StatusBadRequest, http.StatusNotFound:
 			return fmt.Errorf("anthropic: AI provider rejected the request: %w: %w", ErrUnavailable, ErrPermanent)
 		case http.StatusTooManyRequests, 529:
@@ -182,9 +192,14 @@ func mapAnthropicError(ctx context.Context, err error) error {
 	return fmt.Errorf("anthropic: AI provider could not be reached (%s): %w", networkCause(err), ErrUnavailable)
 }
 
-// requestIDSuffix returns " (request_id X)" when the API sent a request ID.
+// requestIDRe matches a request ID that is safe to show: at most 64 characters
+// from a small set.
+var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// requestIDSuffix returns " (request_id X)" when the API sent a well-formed
+// request ID. Anything else is dropped; upstream text never reaches the message.
 func requestIDSuffix(e *anthropic.Error) string {
-	if e.RequestID == "" {
+	if !requestIDRe.MatchString(e.RequestID) {
 		return ""
 	}
 	return " (request_id " + e.RequestID + ")"
@@ -203,3 +218,71 @@ func networkCause(err error) string {
 	}
 	return fmt.Sprintf("%T", err)
 }
+
+// maxAnthropicBody caps the response bytes read from the API.
+const maxAnthropicBody = 1 << 20
+
+var (
+	errBodyTooLarge = errors.New("agent: response body too large")
+	errRedirect     = errors.New("agent: redirect refused")
+)
+
+// newGuardedClient returns an HTTP client that refuses redirects, so the API
+// key is never forwarded, and caps response bodies.
+func newGuardedClient() *http.Client {
+	return &http.Client{
+		Transport: &cappedTransport{base: http.DefaultTransport, limit: maxAnthropicBody},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errRedirect
+		},
+	}
+}
+
+// cappedTransport wraps a RoundTripper so response bodies that exceed limit
+// fail with errBodyTooLarge, and drops response headers that echo the request's key.
+type cappedTransport struct {
+	base  http.RoundTripper
+	limit int64
+}
+
+func (t *cappedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	key := req.Header.Get("X-Api-Key")
+	if key == "" {
+		key = strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+	}
+	for name, vals := range resp.Header {
+		for _, v := range vals {
+			if leaksKey(v, key) {
+				resp.Header.Del(name)
+				break
+			}
+		}
+	}
+	if resp.ContentLength > t.limit {
+		_ = resp.Body.Close()
+		return nil, errBodyTooLarge
+	}
+	resp.Body = &cappedBody{rc: resp.Body, left: t.limit}
+	return resp, nil
+}
+
+// cappedBody errors once more than left bytes have been read.
+type cappedBody struct {
+	rc   io.ReadCloser
+	left int64
+}
+
+func (b *cappedBody) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	b.left -= int64(n)
+	if b.left < 0 {
+		return 0, errBodyTooLarge
+	}
+	return n, err
+}
+
+func (b *cappedBody) Close() error { return b.rc.Close() }

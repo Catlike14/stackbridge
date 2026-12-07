@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -296,4 +298,42 @@ func contains(errs []error, target error) bool {
 		}
 	}
 	return false
+}
+
+func TestOpenAIErrorDropsEncodedKey(t *testing.T) {
+	const apiKey = "sk-test/0123456789+abcdefghijklmnopqrstuv"
+	for name, enc := range map[string]func(string) string{
+		"base64":    func(s string) string { return base64.StdEncoding.EncodeToString([]byte("x" + s)) },
+		"base64url": func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte("xx" + s)) },
+		"urlquery":  url.QueryEscape,
+	} {
+		t.Run(name, func(t *testing.T) {
+			leak := enc(apiKey)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(400)
+				_, _ = io.WriteString(w, `{"error":{"message":"echo `+leak+` end"}}`)
+			}))
+			defer srv.Close()
+			p := NewOpenAIAPI(srv.URL, "m", apiKey)
+			_, err := p.Complete(context.Background(), Request{Feature: "f", Prompt: "p", Schema: json.RawMessage(`{"type":"object"}`)})
+			if err == nil {
+				t.Fatal("want error")
+			}
+			if strings.Contains(err.Error(), leak[:20]) || strings.Contains(err.Error(), "echo") {
+				t.Errorf("error leaks encoded key: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenAICredentialsError(t *testing.T) {
+	for _, status := range []int{401, 403} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+		p := NewOpenAIAPI(srv.URL, "m", "k")
+		_, err := p.Complete(context.Background(), Request{Feature: "f", Prompt: "p", Schema: json.RawMessage(`{"type":"object"}`)})
+		srv.Close()
+		if !errors.Is(err, ErrCredentials) || !errors.Is(err, ErrPermanent) || !errors.Is(err, ErrUnavailable) {
+			t.Errorf("status %d: err = %v", status, err)
+		}
+	}
 }

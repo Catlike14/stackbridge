@@ -474,3 +474,41 @@ func TestChainRecordsUsage(t *testing.T) {
 		t.Errorf("runs = %+v", runs)
 	}
 }
+
+func TestChainQueuedCallHonoursDeadline(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	hung := &stubCompleter{name: "p", fn: func(_ context.Context, _ Request) (json.RawMessage, error) {
+		started <- struct{}{}
+		<-release // ignores ctx on purpose
+		return json.RawMessage(`{}`), nil
+	}}
+	c := &Chain{Providers: []Completer{hung}, MaxConcurrent: 1, Deadline: 150 * time.Millisecond}
+	go func() { _, _ = c.Do(context.Background(), Request{Feature: "f"}, nil) }()
+	defer close(release)
+	<-started
+
+	done := make(chan error, 1)
+	go func() { _, err := c.Do(context.Background(), Request{Feature: "f"}, nil); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrTimeout) {
+			t.Errorf("err = %v, want ErrTimeout", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued call waited past the chain deadline")
+	}
+}
+
+func TestChainRecordsCappedSingleLineDetail(t *testing.T) {
+	long := &stubCompleter{name: "p", fn: func(context.Context, Request) (json.RawMessage, error) {
+		return nil, fmt.Errorf("boom\n%s: %w", strings.Repeat("x", 1000), ErrPermanent)
+	}}
+	rec := &memRecorder{}
+	c := &Chain{Providers: []Completer{long}, Recorder: rec}
+	_, _ = c.Do(context.Background(), Request{Feature: "f"}, nil)
+	runs := rec.Runs()
+	if len(runs) != 1 || len([]rune(runs[0].Detail)) > 200 || strings.ContainsAny(runs[0].Detail, "\n\r") {
+		t.Errorf("detail = %q", runs[0].Detail)
+	}
+}

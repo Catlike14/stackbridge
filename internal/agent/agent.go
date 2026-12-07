@@ -46,6 +46,9 @@ var (
 	// a missing login or a rejected flag. The chain skips the retry and moves
 	// on to the next provider. It is always wrapped together with ErrUnavailable.
 	ErrPermanent = errors.New("agent: permanent provider error")
+	// ErrCredentials means the provider rejected the API credentials (HTTP
+	// 401 or 403). It is always wrapped together with ErrUnavailable and ErrPermanent.
+	ErrCredentials = errors.New("agent: provider rejected the credentials")
 	// ErrNoProvider means the chain has no providers configured.
 	ErrNoProvider = errors.New("agent: no provider configured")
 )

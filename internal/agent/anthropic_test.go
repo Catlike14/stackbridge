@@ -199,3 +199,103 @@ func TestAnthropicAPITransport(t *testing.T) {
 		t.Errorf("cancelled: err = %v", err)
 	}
 }
+
+func TestAnthropicAPIRequestIDSanitized(t *testing.T) {
+	const key = "sk-ant-api03-SECRETSECRETSECRETSECRET1234567890"
+	tests := []struct {
+		name, id string
+		wantID   bool
+	}{
+		{"reflects key", key, false},
+		{"reflects key with prefix", "req_" + key, false},
+		{"bad characters", "req_1 <b>x</b>", false},
+		{"too long", "req_" + strings.Repeat("a", 100), false},
+		{"plain", "req_ok-1", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("request-id", tt.id)
+				w.WriteHeader(500)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"upstream says `+key+`"}}`)
+			}))
+			defer srv.Close()
+			p := NewAnthropicAPI("claude-haiku-5-5", "", option.WithBaseURL(srv.URL), option.WithAPIKey(key))
+			_, err := p.Complete(context.Background(), Request{Prompt: "hi", Schema: json.RawMessage(anthropicSchema)})
+			if !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("err = %v", err)
+			}
+			msg := err.Error()
+			if strings.Contains(msg, "SECRETSECRET") || strings.Contains(msg, "upstream says") {
+				t.Errorf("error leaks upstream text: %v", msg)
+			}
+			if has := strings.Contains(msg, "request_id"); has != tt.wantID {
+				t.Errorf("request id present = %v, want %v: %v", has, tt.wantID, msg)
+			}
+			if i := strings.Index(msg, "request_id "); i >= 0 {
+				id := strings.TrimSuffix(msg[i+len("request_id "):strings.Index(msg[i:], ")")+i], ")")
+				if len(id) > 64 {
+					t.Errorf("request id has %d chars", len(id))
+				}
+			}
+		})
+	}
+}
+
+func TestAnthropicAPIRejectsRedirects(t *testing.T) {
+	var leaked atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Add(1)
+	}))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/v1/messages", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	p := NewAnthropicAPI("claude-haiku-5-5", "", option.WithBaseURL(srv.URL), option.WithAPIKey("test-key"))
+	_, err := p.Complete(context.Background(), Request{Prompt: "hi", Schema: json.RawMessage(anthropicSchema)})
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrPermanent) {
+		t.Errorf("err = %v, want permanent unavailable", err)
+	}
+	if leaked.Load() != 0 {
+		t.Error("redirect was followed")
+	}
+}
+
+func TestAnthropicAPIBodyCap(t *testing.T) {
+	for _, status := range []int{200, 500} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"pad":"`)
+			chunk := strings.Repeat("a", 64<<10)
+			for range 32 {
+				_, _ = io.WriteString(w, chunk)
+			}
+		}))
+		p := NewAnthropicAPI("claude-haiku-5-5", "", option.WithBaseURL(srv.URL), option.WithAPIKey("test-key"))
+		_, err := p.Complete(context.Background(), Request{Prompt: "hi", Schema: json.RawMessage(anthropicSchema)})
+		srv.Close()
+		if status == 200 && (!errors.Is(err, ErrInvalidOutput) || errors.Is(err, ErrPermanent)) {
+			t.Errorf("status %d: err = %v, want invalid output", status, err)
+		}
+		if status == 500 && err == nil {
+			t.Errorf("status %d: want error", status)
+		}
+	}
+}
+
+func TestAnthropicAPICredentialsError(t *testing.T) {
+	for _, status := range []int{401, 403} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"bad"}}`)
+		}))
+		p := NewAnthropicAPI("claude-haiku-5-5", "", option.WithBaseURL(srv.URL), option.WithAPIKey("test-key"))
+		_, err := p.Complete(context.Background(), Request{Prompt: "hi", Schema: json.RawMessage(anthropicSchema)})
+		srv.Close()
+		if !errors.Is(err, ErrCredentials) || !errors.Is(err, ErrPermanent) || !errors.Is(err, ErrUnavailable) {
+			t.Errorf("status %d: err = %v", status, err)
+		}
+	}
+}

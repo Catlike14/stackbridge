@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -58,13 +59,17 @@ func (c *Chain) Do(ctx context.Context, req Request, validate func(json.RawMessa
 	if len(c.Providers) == 0 {
 		return Result{}, ErrNoProvider
 	}
-	if err := c.acquire(ctx); err != nil {
-		return Result{}, err
-	}
-	defer c.release()
 	deadline := orDefault(c.Deadline, defaultDeadline)
 	octx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
+	// The wait for a slot counts against the overall deadline.
+	if err := c.acquire(octx); err != nil {
+		if ctx.Err() != nil {
+			return Result{}, parentErr(ctx)
+		}
+		return Result{}, err
+	}
+	defer c.release()
 
 	var last error
 	for _, p := range c.Providers {
@@ -202,7 +207,7 @@ func (c *Chain) record(ctx context.Context, feature, provider string, latency ti
 		r.Outcome, r.ErrorClass = Failed, "canceled"
 	}
 	if err != nil {
-		r.Detail = truncate(err.Error(), maxDetailRunes)
+		r.Detail = truncate(strings.Join(strings.Fields(err.Error()), " "), maxDetailRunes)
 	}
 	// Keep recording even if the caller was cancelled, but bound the write.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)

@@ -16,6 +16,8 @@ const (
 	defaultOpenAIBaseURL = "https://api.openai.com/v1"
 	defaultOpenAIModel   = "gpt-5.4-mini"
 	maxOpenAIBody        = 1 << 20
+	// maxUpstreamErrorRunes caps the upstream error text shown to the user.
+	maxUpstreamErrorRunes = 200
 )
 
 var openAINameRe = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
@@ -213,10 +215,14 @@ func openAIErrorMessage(body io.Reader, key string) string {
 	if key != "" {
 		msg = strings.ReplaceAll(msg, key, "[redacted]")
 	}
+	// Text that still echoes part of the key, or its encoded form, is dropped.
+	if leaksKey(msg, key) {
+		return ""
+	}
 	msg = openAIBearerRe.ReplaceAllString(msg, "[redacted]")
 	msg = strings.Join(strings.Fields(msg), " ")
-	if r := []rune(msg); len(r) > 120 {
-		msg = string(r[:120]) + "..."
+	if r := []rune(msg); len(r) > maxUpstreamErrorRunes {
+		msg = string(r[:maxUpstreamErrorRunes]) + "..."
 	}
 	return msg
 }
@@ -229,7 +235,7 @@ func openAIStatusError(status int, detail string) error {
 	}
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return fmt.Errorf("openai: AI provider rejected the credentials%s (HTTP %d): %w: %w", suffix, status, ErrUnavailable, ErrPermanent)
+		return fmt.Errorf("openai: AI provider rejected the credentials%s (HTTP %d): %w: %w: %w", suffix, status, ErrCredentials, ErrUnavailable, ErrPermanent)
 	case status == http.StatusTooManyRequests:
 		return fmt.Errorf("openai: AI provider is busy%s (HTTP %d): %w", suffix, status, ErrUnavailable)
 	case status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusConflict:
