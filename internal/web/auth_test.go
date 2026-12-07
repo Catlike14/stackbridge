@@ -348,8 +348,8 @@ func TestAuthZeroValueIsSafe(t *testing.T) {
 		t.Error("short secret accepted")
 	}
 	a.Secret = make([]byte, 32)
-	if !a.reserve("k") { // nil fails map must not panic
-		t.Error("first reserve refused")
+	if ok, _ := a.attempt("k", func() bool { return true }); !ok { // nil fails map must not panic
+		t.Error("first attempt refused")
 	}
 	if !a.validCookie(a.newCookieValue()) {
 		t.Error("valid cookie rejected")
@@ -421,20 +421,21 @@ func TestClientKeyIPv6Prefix(t *testing.T) {
 
 func TestLimiterBounded(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
+	no := func() bool { return false }
 	a := &Auth{Password: "x", Secret: make([]byte, 32), Now: func() time.Time { return now }}
 	for i := range maxTrackedClients + 1 {
-		if !a.reserve("c" + strconv.Itoa(i)) {
+		if _, limited := a.attempt("c"+strconv.Itoa(i), no); limited {
 			t.Fatalf("refused at %d", i)
 		}
 	}
-	if a.reserve("new") {
+	if _, limited := a.attempt("new", no); !limited {
 		t.Fatal("new client accepted over the cap")
 	}
-	if !a.reserve("c0") {
+	if _, limited := a.attempt("c0", no); limited {
 		t.Fatal("known client refused")
 	}
 	now = now.Add(2 * loginFailWindow)
-	if !a.reserve("new") {
+	if _, limited := a.attempt("new", no); limited {
 		t.Fatal("not accepted after the sweep")
 	}
 	if len(a.fails) > 2 {
@@ -495,6 +496,34 @@ func TestAllowlistPathTricks(t *testing.T) {
 		}
 		if rec.Code == http.StatusOK && !strings.HasPrefix(p, "/static/") {
 			t.Errorf("%s answered 200", p)
+		}
+	}
+}
+
+func TestParallelValidBasicNeverThrottled(t *testing.T) {
+	f := authFixture(t, nil)
+	const n = 20
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	codes := make(chan int, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest("GET", "/api/v1/skills", nil)
+			req.SetBasicAuth("u", testPassword)
+			rec := httptest.NewRecorder()
+			f.h.ServeHTTP(rec, req)
+			codes <- rec.Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		if c != http.StatusOK {
+			t.Errorf("valid request got %d", c)
 		}
 	}
 }

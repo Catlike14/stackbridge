@@ -133,10 +133,12 @@ func (a *Auth) checkPassword(p string) bool {
 	return subtle.ConstantTimeCompare(x[:], y[:]) == 1
 }
 
-// reserve counts an attempt for key before the password is compared, so
-// concurrent guesses cannot exceed the limit. It reports false when the client
-// is over the limit or the table is full. A successful login calls clear.
-func (a *Auth) reserve(key string) bool {
+// attempt runs check (a password comparison, microseconds long) under the
+// limiter lock, so concurrent guesses cannot exceed the limit and valid
+// credentials are never throttled. It reports false and does not call check
+// when the client is over the limit or the table is full. A failed check is
+// recorded; a successful one clears the client's counter.
+func (a *Auth) attempt(key string, check func() bool) (ok, limited bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.fails == nil {
@@ -147,22 +149,19 @@ func (a *Auth) reserve(key string) bool {
 			a.recent(k)
 		}
 		if _, known := a.fails[key]; len(a.fails) > maxTrackedClients && !known {
-			return false
+			return false, true
 		}
 	}
 	recent := a.recent(key)
 	if len(recent) >= loginFailLimit {
-		return false
+		return false, true
+	}
+	if check() {
+		delete(a.fails, key)
+		return true, false
 	}
 	a.fails[key] = append(recent, a.now())
-	return true
-}
-
-// clear forgets the failures of key after a successful login.
-func (a *Auth) clear(key string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	delete(a.fails, key)
+	return false, false
 }
 
 // recent returns the attempts of key inside the window, dropping older ones.
@@ -219,13 +218,12 @@ func (a *Auth) authorized(r *http.Request) authStatus {
 	if !ok {
 		return authDenied
 	}
-	key := clientKey(r)
-	if !a.reserve(key) {
-		return authLimited
-	}
-	if a.checkPassword(pass) {
-		a.clear(key)
+	ok, limited := a.attempt(clientKey(r), func() bool { return a.checkPassword(pass) })
+	switch {
+	case ok:
 		return authOK
+	case limited:
+		return authLimited
 	}
 	return authDenied
 }
@@ -287,22 +285,22 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	key := clientKey(r)
-	if !a.reserve(key) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(loginFailWindow.Seconds())))
-		s.drawLogin(w, r, http.StatusTooManyRequests, "Too many failed attempts. Try again in a minute.")
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if err := r.ParseForm(); err != nil {
 		s.fail(w, r, fmt.Errorf("%w: unreadable form", errBadRequest))
 		return
 	}
-	if !a.checkPassword(r.PostFormValue("password")) {
+	pass := r.PostFormValue("password")
+	ok, limited := a.attempt(clientKey(r), func() bool { return a.checkPassword(pass) })
+	if limited {
+		w.Header().Set("Retry-After", strconv.Itoa(int(loginFailWindow.Seconds())))
+		s.drawLogin(w, r, http.StatusTooManyRequests, "Too many failed attempts. Try again in a minute.")
+		return
+	}
+	if !ok {
 		s.drawLogin(w, r, http.StatusUnauthorized, "Incorrect password.")
 		return
 	}
-	a.clear(key)
 	value := a.newCookieValue()
 	if value == "" {
 		s.fail(w, r, fmt.Errorf("session secret too short"))
