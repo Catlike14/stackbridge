@@ -14,6 +14,7 @@ const (
 	defaultDeadline       = 45 * time.Second
 	faultTimeoutAttempt   = 3 * time.Second
 	maxDetailRunes        = 200
+	recordTimeout         = 2 * time.Second
 )
 
 // Chain tries providers in order until one returns valid output.
@@ -23,10 +24,14 @@ type Chain struct {
 	AttemptTimeout time.Duration
 	// Deadline bounds the whole Do call (default 45 s).
 	Deadline time.Duration
+	// Recorder receives one Run per attempt; nil disables recording.
 	Recorder Recorder
-	Faults   *FaultSwitch
-	Logger   *slog.Logger
-	Now      func() time.Time
+	// Faults injects failures in place of provider calls; nil means none.
+	Faults *FaultSwitch
+	// Logger reports recording failures; nil means slog.Default().
+	Logger *slog.Logger
+	// Now supplies Run.At; nil means time.Now.
+	Now func() time.Time
 }
 
 // Result is a successful chain outcome.
@@ -36,9 +41,9 @@ type Result struct {
 }
 
 // Do sends req to each provider in turn. Output must be valid JSON and pass
-// validate (which may be nil). A non-validation failure is retried once per
-// provider while the overall deadline allows; an invalid output moves on to
-// the next provider. Every attempt is recorded. If the parent context is
+// validate (which may be nil). An error that is neither a timeout nor invalid
+// output is retried once per provider while the overall deadline allows;
+// timeouts and invalid output move on to the next provider. Every attempt is recorded. If the parent context is
 // cancelled, Do stops at once and returns an error wrapping ctx.Err().
 func (c *Chain) Do(ctx context.Context, req Request, validate func(json.RawMessage) error) (Result, error) {
 	if len(c.Providers) == 0 {
@@ -50,27 +55,38 @@ func (c *Chain) Do(ctx context.Context, req Request, validate func(json.RawMessa
 
 	var last error
 	for _, p := range c.Providers {
-		for attempt := 0; attempt < 2; attempt++ {
-			if err := ctx.Err(); err != nil {
-				return Result{}, fmt.Errorf("agent: %w", err)
+		for range 2 {
+			if ctx.Err() != nil {
+				return Result{}, parentErr(ctx)
 			}
 			if octx.Err() != nil {
 				return Result{}, allFailed(last)
 			}
-			out, err := c.attempt(octx, ctx, p, req, validate)
+			out, label, err := c.attempt(octx, ctx, p, req, validate)
 			if err == nil {
-				return Result{Provider: c.label(p), Output: out}, nil
+				return Result{Provider: label, Output: out}, nil
 			}
 			last = err
-			if cerr := ctx.Err(); cerr != nil {
-				return Result{}, fmt.Errorf("agent: %w", cerr)
+			if ctx.Err() != nil {
+				return Result{}, parentErr(ctx)
 			}
-			if errors.Is(err, ErrInvalidOutput) {
+			// Invalid output and timeouts move on to the next provider so a
+			// hung provider leaves budget for the fallback.
+			if errors.Is(err, ErrInvalidOutput) || errors.Is(err, ErrTimeout) {
 				break
 			}
 		}
 	}
 	return Result{}, allFailed(last)
+}
+
+// parentErr describes a finished caller context.
+func parentErr(ctx context.Context) error {
+	err := ctx.Err()
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("agent: %w: %w", ErrTimeout, err)
+	}
+	return fmt.Errorf("agent: %w", err)
 }
 
 func allFailed(last error) error {
@@ -80,16 +96,16 @@ func allFailed(last error) error {
 	return fmt.Errorf("agent: all providers failed: %w", last)
 }
 
-func (c *Chain) label(p Completer) string {
-	if m := c.Faults.Mode(); m != NoFault {
-		return fmt.Sprintf("%s+fault:%s", p.Name(), m)
+func label(p Completer, mode FaultMode) string {
+	if mode != NoFault {
+		return fmt.Sprintf("%s+fault:%s", p.Name(), mode)
 	}
 	return p.Name()
 }
 
 // attempt runs one provider call, validates and records it. parent is the
 // caller's context, used to keep recording alive after cancellation.
-func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, validate func(json.RawMessage) error) (json.RawMessage, error) {
+func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, validate func(json.RawMessage) error) (json.RawMessage, string, error) {
 	mode := c.Faults.Mode()
 	timeout := orDefault(c.AttemptTimeout, defaultAttemptTimeout)
 	if mode == FaultTimeout && faultTimeoutAttempt < timeout {
@@ -114,7 +130,10 @@ func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, 
 	}
 	latency := time.Since(start)
 
-	if err != nil && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrTimeout) {
+	// A CLI killed at the deadline reports e.g. "signal: killed", which does
+	// not wrap the context error, so also look at the attempt context.
+	if err != nil && !errors.Is(err, ErrTimeout) && parent.Err() == nil &&
+		(errors.Is(err, context.DeadlineExceeded) || errors.Is(actx.Err(), context.DeadlineExceeded)) {
 		err = fmt.Errorf("%w: %v", ErrTimeout, err)
 	}
 	if err == nil {
@@ -126,11 +145,12 @@ func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, 
 			}
 		}
 	}
-	c.record(parent, req.Feature, c.label(p), latency, err)
+	lbl := label(p, mode)
+	c.record(parent, req.Feature, lbl, latency, err)
 	if err != nil {
-		return nil, err
+		return nil, lbl, err
 	}
-	return out, nil
+	return out, lbl, nil
 }
 
 func (c *Chain) record(ctx context.Context, feature, provider string, latency time.Duration, err error) {
@@ -143,11 +163,16 @@ func (c *Chain) record(ctx context.Context, feature, provider string, latency ti
 	}
 	r := Run{Feature: feature, Provider: provider, Latency: latency, At: now()}
 	r.Outcome, r.ErrorClass = classify(err)
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		r.Outcome, r.ErrorClass = Failed, "canceled"
+	}
 	if err != nil {
 		r.Detail = truncate(err.Error(), maxDetailRunes)
 	}
-	// Keep recording even if the caller was cancelled.
-	if rerr := c.Recorder.RecordRun(context.WithoutCancel(ctx), r); rerr != nil {
+	// Keep recording even if the caller was cancelled, but bound the write.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	if rerr := c.Recorder.RecordRun(rctx, r); rerr != nil {
 		logger := c.Logger
 		if logger == nil {
 			logger = slog.Default()

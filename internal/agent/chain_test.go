@@ -176,7 +176,7 @@ func TestChainTimeout(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	runs := rec.Runs()
-	if len(runs) != 2 || runs[0].Outcome != TimedOut || runs[0].ErrorClass != "timeout" || runs[0].Latency <= 0 {
+	if len(runs) != 1 || runs[0].Outcome != TimedOut || runs[0].ErrorClass != "timeout" || runs[0].Latency <= 0 {
 		t.Fatalf("runs = %+v", runs)
 	}
 }
@@ -309,5 +309,53 @@ func TestFaultSwitchNilSafeAndConcurrent(t *testing.T) {
 	f.Set(FaultTimeout)
 	if f.Mode() != FaultTimeout {
 		t.Fatal("Set/Mode mismatch")
+	}
+}
+
+func TestChainKilledCLITimeoutIsTimeout(t *testing.T) {
+	rec := &memRecorder{}
+	a := &stubCompleter{name: "a", fn: func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, errors.New("signal: killed")
+	}}
+	c := newChain(rec, a)
+	c.AttemptTimeout = 30 * time.Millisecond
+	_, err := c.Do(context.Background(), Request{}, nil)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+	if rs := rec.Runs(); len(rs) != 1 || rs[0].Outcome != TimedOut {
+		t.Fatalf("runs = %+v", rs)
+	}
+}
+
+func TestChainTimeoutFallsToNextProvider(t *testing.T) {
+	rec := &memRecorder{}
+	a := blocking("a")
+	b := okStub("b", `{"ok":true}`)
+	c := newChain(rec, a, b)
+	c.AttemptTimeout = 30 * time.Millisecond
+	res, err := c.Do(context.Background(), Request{}, needsOK)
+	if err != nil || res.Provider != "b" || a.Calls() != 1 {
+		t.Fatalf("res=%+v err=%v a.calls=%d", res, err, a.Calls())
+	}
+}
+
+func TestChainParentCancelClass(t *testing.T) {
+	rec := &memRecorder{}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	_, _ = newChain(rec, blocking("a")).Do(ctx, Request{}, nil)
+	if rs := rec.Runs(); len(rs) != 1 || rs[0].ErrorClass != "canceled" {
+		t.Fatalf("runs = %+v", rs)
+	}
+}
+
+func TestChainParentDeadlineWrapsTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := newChain(nil, blocking("a")).Do(ctx, Request{}, nil)
+	if !errors.Is(err, ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
 	}
 }

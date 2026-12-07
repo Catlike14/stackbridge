@@ -17,7 +17,8 @@ type Request struct {
 	Schema json.RawMessage
 }
 
-// Completer is an LLM backend that returns JSON for a Request.
+// Completer is an LLM backend that returns JSON for a Request. Complete must
+// return promptly once ctx is done (for example by killing a child process).
 type Completer interface {
 	Name() string
 	Complete(ctx context.Context, req Request) (json.RawMessage, error)
