@@ -181,6 +181,17 @@ func TestImportRejects(t *testing.T) {
 		{"loose gen key", func(e *Export) { e.Path.Steps[0].Requires = []string{"gen-<script>"} }},
 		{"loose skill key", func(e *Export) { e.Path.Steps[0].Requires = []string{"skill-x y"} }},
 		{"gen key trailing junk", func(e *Export) { e.Path.Steps[0].Requires = []string{"gen-5-1-2"} }},
+		{"2-cycle", func(e *Export) {
+			a, b := &e.Path.Steps[0], &e.Path.Steps[1]
+			a.Requires, b.Requires = []string{b.Key}, []string{a.Key}
+		}},
+		{"3-cycle", func(e *Export) {
+			a, b, c := &e.Path.Steps[0], &e.Path.Steps[1], &e.Path.Steps[2]
+			a.Requires, b.Requires, c.Requires = []string{b.Key}, []string{c.Key}, []string{a.Key}
+		}},
+		{"junk completion key", func(e *Export) { e.Completions[0].Key = "not-a-known-key" }},
+		{"bad gen hex", func(e *Export) { e.Path.Steps[0].Requires = []string{"gen-5-ABCDEF12"} }},
+		{"short gen hex", func(e *Export) { e.Path.Steps[0].Requires = []string{"gen-5-abcdef1"} }},
 		{"too many skills", func(e *Export) {
 			e.Profile.Skills = nil
 			for i := 0; i <= maxListLen; i++ {
@@ -351,5 +362,23 @@ func TestImportSanitizesResources(t *testing.T) {
 		if got[k] != w {
 			t.Errorf("%s resource = %q, want %q", k, got[k], w)
 		}
+	}
+}
+
+// Both generated key formats are accepted as prerequisites and completion keys.
+func TestImportAcceptsGeneratedKeyFormats(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	id := seededProfile(t, s)
+	e, err := s.Export(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Path.Steps[0].Requires = []string{"gen-5-12", "gen-5-0a1b2c3d"}
+	e.Completions = append(e.Completions,
+		ExportCompletion{Key: "gen-5-12", Status: path.Done},
+		ExportCompletion{Key: "gen-5-0a1b2c3d", Status: path.Skipped})
+	if _, err := s.Import(ctx, e); err != nil {
+		t.Fatalf("Import: %v", err)
 	}
 }

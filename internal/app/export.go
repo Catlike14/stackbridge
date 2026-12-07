@@ -242,10 +242,19 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 			return 0, invalid("override: unknown skill %d", id)
 		}
 	}
+	pathKeys := map[string]bool{}
+	if e.Path != nil {
+		for _, st := range e.Path.Steps {
+			pathKeys[st.Key] = true
+		}
+	}
 	cs := make([]path.Completion, 0, len(e.Completions))
 	for _, c := range e.Completions {
 		if utf8.RuneCountInString(c.Key) > maxNameLen {
 			return 0, invalid("completion key longer than %d characters", maxNameLen)
+		}
+		if c.Key != "" && !pathKeys[c.Key] && !s.knownKey(c.Key) {
+			return 0, invalid("completion has unknown key %q", c.Key)
 		}
 		if c.Key == "" || (c.Status != path.Done && c.Status != path.Skipped) {
 			return 0, invalid("completion %q has status %q", c.Key, c.Status)
@@ -351,7 +360,50 @@ func (s *Service) importPath(ep ExportPath) (*path.Path, error) {
 		}
 		np.Steps = append(np.Steps, step)
 	}
+	if key, ok := requiresCycle(np.Steps); ok {
+		return nil, invalid("step %q is part of a prerequisite cycle", key)
+	}
 	return np, nil
+}
+
+// requiresCycle reports a step key that sits on a dependency cycle, looking
+// only at prerequisites that are keys of the given steps (Kahn's algorithm).
+func requiresCycle(steps []path.Step) (string, bool) {
+	in := make(map[string]int, len(steps))
+	dependents := make(map[string][]string, len(steps))
+	for _, st := range steps {
+		in[st.Key] += 0
+	}
+	for _, st := range steps {
+		for _, r := range st.Requires {
+			if _, ok := in[r]; ok {
+				in[st.Key]++
+				dependents[r] = append(dependents[r], st.Key)
+			}
+		}
+	}
+	var queue []string
+	for _, st := range steps {
+		if in[st.Key] == 0 {
+			queue = append(queue, st.Key)
+		}
+	}
+	for len(queue) > 0 {
+		k := queue[0]
+		queue = queue[1:]
+		in[k] = -1
+		for _, d := range dependents[k] {
+			if in[d]--; in[d] == 0 {
+				queue = append(queue, d)
+			}
+		}
+	}
+	for _, st := range steps {
+		if in[st.Key] > 0 {
+			return st.Key, true
+		}
+	}
+	return "", false
 }
 
 // knownKey reports whether key names a step that can exist outside the
@@ -365,20 +417,25 @@ func (s *Service) knownKey(key string) bool {
 }
 
 // generatedKey reports whether key has the shape of a generic step key
-// (skill-<id>-l<level>) or an AI-generated one (gen-<id>-<n>).
+// (skill-<id>-l<level>) or an AI-generated one: gen-<id>-<n> (old format) or
+// gen-<id>-<8 lowercase hex> (new format).
 func generatedKey(key string) bool {
 	digits := func(s string) bool {
 		return s != "" && len(s) <= 9 && strings.Trim(s, "0123456789") == ""
 	}
 	if rest, ok := strings.CutPrefix(key, "gen-"); ok {
 		a, b, ok := strings.Cut(rest, "-")
-		return ok && digits(a) && digits(b)
+		return ok && digits(a) && (digits(b) || lowerHex8(b))
 	}
 	if rest, ok := strings.CutPrefix(key, "skill-"); ok {
 		a, b, ok := strings.Cut(rest, "-l")
 		return ok && digits(a) && digits(b)
 	}
 	return false
+}
+
+func lowerHex8(s string) bool {
+	return len(s) == 8 && strings.Trim(s, "0123456789abcdef") == ""
 }
 
 // safeResource keeps a resource only when it is a plain https URL: no user
