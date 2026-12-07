@@ -1,5 +1,5 @@
 {{define "agent_log"}}<div id="agentlog" hx-target="#agentlog" hx-swap="outerHTML">
-<section class="card">
+{{if .Faults}}<section class="card">
   <h2>Fault injection</h2>
   <p class="muted">Force every AI call to fail so you can watch the rule-based fallback take over. Current mode: <strong>{{if .Mode}}{{.Mode}}{{else}}none{{end}}</strong>.</p>
   <form hx-post="/agent/fault" action="/agent/fault" method="post" class="inline">
@@ -9,12 +9,12 @@
     <label class="radio"><input type="radio" name="mode" value="garbage" {{if eq (printf "%s" .Mode) "garbage"}}checked{{end}}> garbage</label>
     <button class="btn primary" type="submit">Apply</button>
   </form>
-</section>
+</section>{{end}}
 <section class="card">
   <h2>Recent runs</h2>
   {{if .Runs}}
-  <table class="zebra"><thead><tr><th>Time</th><th>Feature</th><th>Provider</th><th>Outcome</th><th class="right">Latency</th><th>Detail</th></tr></thead><tbody>
-  {{range .Runs}}<tr><td>{{.At.Local.Format "15:04:05"}}</td><td>{{.Feature}}</td><td>{{.Provider}}</td><td><span class="badge o-{{.Outcome}}">{{.Outcome}}</span></td><td class="right">{{.Latency.Milliseconds}} ms</td><td class="muted">{{.Detail}}</td></tr>{{end}}
+  <table class="zebra"><thead><tr><th>Time</th><th>Feature</th><th>Provider</th><th>Outcome</th><th class="right">Latency</th><th class="right">Tokens</th><th>Detail</th></tr></thead><tbody>
+  {{range .Runs}}<tr><td>{{.At.Local.Format "15:04:05"}}</td><td>{{.Feature}}</td><td>{{.Provider}}</td><td><span class="badge o-{{.Outcome}}">{{.Outcome}}</span></td><td class="right">{{.Latency.Milliseconds}} ms</td><td class="right">{{if or .Usage.InputTokens .Usage.OutputTokens}}{{.Usage.InputTokens}}/{{.Usage.OutputTokens}}{{else}}—{{end}}</td><td class="muted">{{.Detail}}</td></tr>{{end}}
   </tbody></table>
   {{else}}<p class="muted">No AI calls yet.</p>{{end}}
 </section>

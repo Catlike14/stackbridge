@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,13 +33,26 @@ var keyRE = regexp.MustCompile(`"key":"([^"]+)"`)
 
 // fakeAI shortens the first open step on "transfer" and is unavailable otherwise.
 type fakeAI struct {
+	// err, when set, fails every call.
+	err error
 	// answers holds canned replies for the other features.
 	answers map[string]string
+	// calls counts provider calls.
+	calls atomic.Int32
 }
 
 func (*fakeAI) Name() string { return "fake" }
 
-func (f *fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+func (f *fakeAI) Complete(ctx context.Context, req agent.Request) (agent.Completion, error) {
+	f.calls.Add(1)
+	out, err := f.complete(ctx, req)
+	return agent.Completion{Output: out}, err
+}
+
+func (f *fakeAI) complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	if req.Feature != "transfer" {
 		if a, ok := f.answers[req.Feature]; ok {
 			return json.RawMessage(a), nil
@@ -60,6 +75,12 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T, demo bool) *fixture {
+	t.Helper()
+	return newFixtureOpts(t, demo, true)
+}
+
+// newFixtureOpts builds a fixture; faultInjection enables the fault routes.
+func newFixtureOpts(t *testing.T, demo, faultInjection bool) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	g, err := skillgraph.Default()
@@ -89,7 +110,12 @@ func newFixture(t *testing.T, demo bool) *fixture {
 	}
 	faults := &agent.FaultSwitch{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &fixture{h: NewServer(svc, faults, demo, log), svc: svc, faults: faults, ai: ai}
+	opts := Options{
+		Faults: faults, FaultInjection: faultInjection, Demo: demo, Log: log,
+		Providers:      []agent.ProviderInfo{agent.Describe(&agent.ClaudeCLI{}), {Name: "openai", Kind: "api", Model: "gpt-x"}},
+		AttemptTimeout: 30 * time.Second, Deadline: time.Minute,
+	}
+	return &fixture{h: NewServer(svc, opts), svc: svc, faults: faults, ai: ai}
 }
 
 func (f *fixture) do(method, target, body string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -351,7 +377,7 @@ func TestPagesRender(t *testing.T) {
 		{"profiles", "GET", "/", "", nil, "Create profile"},
 		{"empty dashboard", "GET", idPath(empty, ""), "", nil, "No learning path yet"},
 		{"agent", "GET", "/agent", "", nil, "Fault injection"},
-		{"coach", "GET", idPath(id, "/steps/"+first+"/coach"), "", hx, "Done when"},
+		{"coach", "POST", idPath(id, "/steps/"+first+"/coach"), "", hx, "Done when"},
 		{"debate", "POST", idPath(id, "/debate"), "message=Why+so+long", hx, "You asked"},
 		{"status", "POST", idPath(id, "/steps/"+first), "status=done", hx, "Learning path"},
 		{"goal text", "POST", idPath(id, "/goal"), "kind=stack&text=Rust+services", hx, "Goal"},
@@ -581,7 +607,7 @@ func TestCoachPartial(t *testing.T) {
 	id := f.seed(t)
 	f.ai.answers = map[string]string{"coach": `{"exercise":"Write a tiny HTTP server","read":["Effective Go"],"done_when":"curl returns 200"}`}
 	key := firstStepKey(t, f, id)
-	rec := f.do("GET", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"HX-Request": "true"})
+	rec := f.do("POST", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"HX-Request": "true"})
 	b := rec.Body.String()
 	for _, want := range []string{"Write a tiny HTTP server", "Effective Go", "curl returns 200", "Done when"} {
 		if !strings.Contains(b, want) {
@@ -681,5 +707,99 @@ func TestUpdateProfileAPIIgnoresGoal(t *testing.T) {
 	}
 	if after.Goal != before.Goal {
 		t.Errorf("goal changed: %+v -> %+v", before.Goal, after.Goal)
+	}
+}
+
+func TestGeneratedTopicBadgeAndResource(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+	id := f.seed(t)
+	// Stored topics bypass the advisor validation here on purpose: the
+	// template must still refuse unsafe links.
+	topics := []catalog.Topic{
+		{Key: "gen-19-1", SkillID: 19, Title: "Redis data types", Level: 1, Minutes: 30, Resource: "https://redis.io/docs/"},
+		{Key: "gen-19-2", SkillID: 19, Title: "Evil <b>topic</b>", Level: 2, Minutes: 30, Resource: "javascript:alert(1)"},
+		{Key: "gen-19-3", SkillID: 19, Title: "Plain http topic", Level: 3, Minutes: 30, Resource: "http://example.com/x"},
+	}
+	if err := f.svc.Store.SaveGeneratedTopics(ctx, 19, "fake", topics); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.AddGap(ctx, id, 19, profile.Advanced); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := f.svc.Dashboard(ctx, id)
+	if _, err := f.svc.Regenerate(ctx, id, d.Path.Version, false); err != nil {
+		t.Fatal(err)
+	}
+	body := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	if strings.Count(body, "✨ AI topic") != 3 {
+		t.Errorf("badge count = %d", strings.Count(body, "✨ AI topic"))
+	}
+	if !strings.Contains(body, `href="https://redis.io/docs/"`) || !strings.Contains(body, `rel="noopener noreferrer nofollow"`) || !strings.Contains(body, "Resource (redis.io) ↗") {
+		t.Error("https resource link missing")
+	}
+	for _, bad := range []string{"javascript:", "http://example.com", "<b>topic</b>"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("body contains %q", bad)
+		}
+	}
+	if strings.Contains(body, " style=") || strings.Contains(body, "hx-on") {
+		t.Error("inline style or hx-on in the page")
+	}
+}
+
+func TestJSONDeleteSkillTopics(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+	topics := []catalog.Topic{{Key: "gen-19-1", SkillID: 19, Title: "Redis data types", Level: 1, Minutes: 30}}
+	if err := f.svc.Store.SaveGeneratedTopics(ctx, 19, "fake", topics); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.do("DELETE", "/api/v1/skills/19/topics", "", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
+	}
+	if got, _ := f.svc.Store.GeneratedTopics(ctx, 19); len(got) != 0 {
+		t.Errorf("topics remain: %v", got)
+	}
+	if rec := f.do("DELETE", "/api/v1/skills/abc/topics", "", nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("bad id = %d", rec.Code)
+	}
+	if rec := f.do("DELETE", "/api/v1/skills/999999/topics", "", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown skill = %d", rec.Code)
+	}
+}
+
+func TestCoachGetDoesNotCallProvider(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	key := firstStepKey(t, f, id)
+	before := f.ai.calls.Load()
+	rec := f.do("GET", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"HX-Request": "true"})
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET status = %d, want 405", rec.Code)
+	}
+	if got := f.ai.calls.Load(); got != before {
+		t.Errorf("GET made %d provider calls", got-before)
+	}
+	rec = f.do("POST", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"Sec-Fetch-Site": "cross-site"})
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("cross-origin POST status = %d, want 403", rec.Code)
+	}
+	if got := f.ai.calls.Load(); got != before {
+		t.Errorf("blocked POST made %d provider calls", got-before)
+	}
+}
+
+func TestCredentialsFallbackBadge(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	f.ai.err = fmt.Errorf("x: %w: %w: %w", agent.ErrCredentials, agent.ErrUnavailable, agent.ErrPermanent)
+	rec := f.do("POST", idPath(id, "/path"), "base=1&ai=1", map[string]string{"HX-Request": "true"})
+	b := rec.Body.String()
+	if !strings.Contains(b, "AI provider rejected the credentials — check Settings") {
+		t.Errorf("badge lacks the credentials message:\n%.800s", b)
+	}
+	if strings.Contains(b, "AI unavailable") {
+		t.Errorf("badge still says AI unavailable:\n%.800s", b)
 	}
 }

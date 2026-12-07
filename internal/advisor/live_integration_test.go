@@ -4,6 +4,7 @@ package advisor
 
 import (
 	"context"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -16,10 +17,10 @@ import (
 // TestAdvisorTransferLive asks the real claude CLI for transfer adjustments
 // of a PHP developer heading for the go-backend goal.
 func TestAdvisorTransferLive(t *testing.T) {
-	providers := agent.Detect("claude")
-	if len(providers) == 0 {
+	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip("claude CLI not installed")
 	}
+	providers := []agent.Completer{&agent.ClaudeCLI{}}
 	a, _ := newAdvisor(t, nil)
 	a.Chain = &agent.Chain{Providers: providers}
 

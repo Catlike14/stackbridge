@@ -26,7 +26,9 @@ type Run struct {
 	Outcome    Outcome
 	ErrorClass string
 	// Detail is a short error description, at most 200 characters.
-	Detail  string
+	Detail string
+	// Usage is the token usage reported by the provider (zero when unknown).
+	Usage   Usage
 	Latency time.Duration
 	At      time.Time
 }

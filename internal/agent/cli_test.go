@@ -87,7 +87,8 @@ var testReq = Request{Feature: "t", System: "SYS", Prompt: "hello", Schema: json
 
 func TestClaudeParsesStructuredOutput(t *testing.T) {
 	c := &ClaudeCLI{Path: "claude", command: helperCommand("claude-args", "")}
-	out, err := c.Complete(context.Background(), testReq)
+	comp, err := c.Complete(context.Background(), testReq)
+	out := comp.Output
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,8 @@ func TestClaudeIsError(t *testing.T) {
 
 func TestClaudeResultFallback(t *testing.T) {
 	c := &ClaudeCLI{command: helperCommand("stdout", `{"is_error":false,"result":"{\"a\":1}"}`)}
-	out, err := c.Complete(context.Background(), testReq)
+	comp, err := c.Complete(context.Background(), testReq)
+	out := comp.Output
 	if err != nil || string(out) != `{"a":1}` {
 		t.Fatalf("out=%s err=%v", out, err)
 	}
@@ -172,7 +174,8 @@ func TestCLINotFound(t *testing.T) {
 
 func TestCodexReadsOutputFile(t *testing.T) {
 	x := &CodexCLI{command: helperCommand("codex", `{"ok":true}`)}
-	out, err := x.Complete(context.Background(), testReq)
+	comp, err := x.Complete(context.Background(), testReq)
+	out := comp.Output
 	if err != nil || string(out) != `{"ok":true}` {
 		t.Fatalf("out=%s err=%v", out, err)
 	}
@@ -183,38 +186,8 @@ func TestCodexReadsOutputFile(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	if (&ClaudeCLI{}).Name() != "claude" || (&CodexCLI{}).Name() != "codex" {
+	if (&ClaudeCLI{}).Name() != "claude-cli" || (&CodexCLI{}).Name() != "codex-cli" {
 		t.Fatal("names")
-	}
-}
-
-func TestDetectNone(t *testing.T) {
-	if got := Detect("none"); got != nil {
-		t.Fatalf("got %v", got)
-	}
-	if got := Detect("bogus, ,"); len(got) != 0 {
-		t.Fatalf("got %v", got)
-	}
-}
-
-func TestDetectFindsBinaries(t *testing.T) {
-	dir := t.TempDir()
-	for _, n := range []string{"claude", "codex"} {
-		if err := os.WriteFile(dir+"/"+n, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", dir)
-	got := Detect(" Codex , claude,unknown")
-	if len(got) != 2 || got[0].Name() != "codex" || got[1].Name() != "claude" {
-		t.Fatalf("got %v", got)
-	}
-	if got := Detect(""); len(got) != 2 || got[0].Name() != "claude" {
-		t.Fatalf("default got %v", got)
-	}
-	t.Setenv("PATH", t.TempDir())
-	if got := Detect(""); len(got) != 0 {
-		t.Fatalf("missing got %v", got)
 	}
 }
 
@@ -321,5 +294,21 @@ func TestPermanentErrors(t *testing.T) {
 	_, err := (&ClaudeCLI{command: helperCommand("fail", "")}).Complete(context.Background(), testReq)
 	if errors.Is(err, ErrPermanent) {
 		t.Fatalf("exit 3 must not be permanent: %v", err)
+	}
+}
+
+func TestClaudeCLIUsage(t *testing.T) {
+	c := &ClaudeCLI{command: helperCommand("stdout",
+		`{"is_error":false,"result":"","structured_output":{"a":1},"usage":{"input_tokens":12,"output_tokens":34}}`)}
+	comp, err := c.Complete(context.Background(), testReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if comp.Usage != (Usage{InputTokens: 12, OutputTokens: 34}) {
+		t.Errorf("usage = %+v", comp.Usage)
+	}
+	c = &ClaudeCLI{command: helperCommand("stdout", `{"is_error":false,"result":"{}"}`)}
+	if comp, err = c.Complete(context.Background(), testReq); err != nil || comp.Usage != (Usage{}) {
+		t.Errorf("no usage: %+v, %v", comp.Usage, err)
 	}
 }

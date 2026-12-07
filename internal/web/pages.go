@@ -30,6 +30,8 @@ type base struct {
 	Demo  bool
 	// Simulated is the demo clock date ("Mon 9 Dec") when it runs ahead.
 	Simulated string
+	// Authed shows the log out button; Bare hides the navigation (login page).
+	Authed, Bare bool
 }
 
 type profilesView struct {
@@ -86,6 +88,8 @@ type agentView struct {
 	base
 	Runs []agent.Run
 	Mode agent.FaultMode
+	// Faults is true when the fault form is available.
+	Faults bool
 }
 
 type noticeView struct{ Kind, Message string }
@@ -96,7 +100,9 @@ type errorView struct {
 	Message string
 }
 
-func (s *server) base(title string) base { return base{Title: title, Demo: s.demo} }
+func (s *server) base(title string) base {
+	return base{Title: title, Demo: s.opts.Demo, Authed: s.opts.Auth.enabled()}
+}
 
 func isHX(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
 
@@ -205,7 +211,7 @@ func (s *server) dashView(ctx context.Context, id int64) (dashView, error) {
 		base: s.base(d.Profile.Name), Dashboard: d, Goals: s.svc.Catalog.Goals(),
 		Skills: s.svc.Graph.All(), Levels: levels,
 	}
-	if s.demo && d.ClockOffset > 0 {
+	if s.opts.Demo && d.ClockOffset > 0 {
 		v.Simulated = d.Today.Format("Mon 2 Jan")
 	}
 	return v, nil
@@ -416,7 +422,7 @@ func (s *server) regeneratePage(w http.ResponseWriter, r *http.Request) {
 		}
 		res, err := s.svc.Regenerate(ctx, id, base, truthy(r.FormValue("ai")))
 		if res.Fallback != "" {
-			return outcome{fallback: res.Fallback, notice: "AI unavailable — " + res.Fallback + ". Showing rule-based result."}, err
+			return outcome{fallback: res.Fallback, notice: fallbackText(res.Fallback) + ". Showing rule-based result."}, err
 		}
 		return outcome{}, err
 	})(w, r)
@@ -456,6 +462,15 @@ func (s *server) orderPage(w http.ResponseWriter, r *http.Request) {
 // aiBadge converts an advisor result's provenance into a badge.
 func aiBadge[T any](res advisor.Result[T]) badge {
 	return newBadge(res.AI, res.Provider, res.Fallback)
+}
+
+// fallbackText turns a fallback reason into the sentence shown to the user.
+// Reasons that already start with "AI" stand alone.
+func fallbackText(reason string) string {
+	if strings.HasPrefix(reason, "AI ") {
+		return reason
+	}
+	return "AI unavailable — " + reason
 }
 
 func newBadge(ai bool, provider, fallback string) badge {
@@ -513,7 +528,7 @@ func (s *server) agentView(ctx context.Context) (agentView, error) {
 	if err != nil {
 		return agentView{}, err
 	}
-	return agentView{base: s.base("Agent log"), Runs: runs, Mode: s.faults.Mode()}, nil
+	return agentView{base: s.base("Agent log"), Runs: runs, Mode: s.opts.Faults.Mode(), Faults: s.faultsEnabled()}, nil
 }
 
 func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
@@ -533,7 +548,7 @@ func (s *server) faultPage(w http.ResponseWriter, r *http.Request) {
 	mode := agent.FaultMode(r.FormValue("mode"))
 	switch mode {
 	case agent.NoFault, agent.FaultError, agent.FaultTimeout, agent.FaultGarbage:
-		s.faults.Set(mode)
+		s.opts.Faults.Set(mode)
 	default:
 		s.fail(w, r, invalid("Unknown fault mode %q", string(mode)))
 		return

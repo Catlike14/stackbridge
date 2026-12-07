@@ -5,7 +5,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	_ "embed" // schema.sql
 	"errors"
 	"fmt"
 	"net/url"
@@ -22,9 +21,6 @@ var (
 	ErrStale    = errors.New("store: stale path version")
 )
 
-//go:embed schema.sql
-var schema string
-
 var _ agent.Recorder = (*Store)(nil)
 
 // Store is a SQLite-backed repository. It is safe for concurrent use.
@@ -32,8 +28,8 @@ type Store struct {
 	db *sql.DB
 }
 
-// Open opens (creating if needed) the database file at path and applies the
-// schema. The special path ":memory:" is unsupported: every pooled connection
+// Open opens (creating if needed) the database file at path and applies pending
+// migrations. The special path ":memory:" is unsupported: every pooled connection
 // would get its own private database.
 func Open(ctx context.Context, path string) (*Store, error) {
 	q := url.Values{}
@@ -46,9 +42,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
-	if _, err := db.ExecContext(ctx, schema); err != nil {
+	if err := migrate(ctx, db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("applying schema: %w", err)
+		return nil, err
 	}
 	return &Store{db: db}, nil
 }
@@ -112,6 +108,27 @@ func (s *Store) Setting(ctx context.Context, key string) (string, error) {
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading setting %q: %w", key, err)
+	}
+	return v, nil
+}
+
+// InitSetting stores value under key only if the key is absent, and returns the
+// value that is persisted afterwards. Concurrent callers all get the same winner.
+func (s *Store) InitSetting(ctx context.Context, key, value string) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("initialising setting %q: %w", key, err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, key, value); err != nil {
+		return "", fmt.Errorf("initialising setting %q: %w", key, err)
+	}
+	var v string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v); err != nil {
+		return "", fmt.Errorf("reading setting %q: %w", key, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("initialising setting %q: %w", key, err)
 	}
 	return v, nil
 }

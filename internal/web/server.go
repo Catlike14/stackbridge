@@ -17,28 +17,56 @@ const maxBody = 1 << 20
 
 // server holds the dependencies shared by all handlers.
 type server struct {
-	svc    *app.Service
-	faults *agent.FaultSwitch
-	demo   bool
-	log    *slog.Logger
-	tpl    *renderer
+	svc  *app.Service
+	opts Options
+	log  *slog.Logger
+	tpl  *renderer
+}
+
+// Options configure the server.
+type Options struct {
+	// Faults is the active fault mode switch shared with the agent chain.
+	Faults *agent.FaultSwitch
+	// FaultInjection enables the fault form and route; Demo implies it.
+	FaultInjection bool
+	// Demo shows the demo banner and enables the simulated clock routes.
+	Demo bool
+	// Log receives request and error logs; nil means slog.Default().
+	Log *slog.Logger
+	// Providers describes the chain, in order, for the settings page.
+	Providers []agent.ProviderInfo
+	// AttemptTimeout and Deadline are the AI limits shown on the settings page.
+	AttemptTimeout, Deadline time.Duration
+	// Auth turns on the single-user login; nil leaves the server open.
+	Auth *Auth
 }
 
 // NewServer returns the HTTP handler serving the pages, the JSON API and the
 // static files. It panics only if the embedded templates are broken.
-func NewServer(svc *app.Service, faults *agent.FaultSwitch, demo bool, log *slog.Logger) http.Handler {
+func NewServer(svc *app.Service, opts Options) http.Handler {
+	log := opts.Log
+	if log == nil {
+		log = slog.Default()
+	}
 	tpl, err := newRenderer(svc)
 	if err != nil {
 		panic(fmt.Sprintf("web: parsing templates: %v", err))
 	}
-	s := &server{svc: svc, faults: faults, demo: demo, log: log, tpl: tpl}
-	return logMiddleware(log, recoverMiddleware(log, s.routes()))
+	s := &server{svc: svc, opts: opts, log: log, tpl: tpl}
+	// Order: recover, log, security headers, cross-origin check, auth, mux.
+	var h http.Handler = s.routes()
+	h = opts.Auth.middleware(h)
+	h = http.NewCrossOriginProtection().Handler(h)
+	h = securityHeaders(h)
+	return recoverMiddleware(log, logMiddleware(log, h))
 }
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.profilesPage)
 	mux.HandleFunc("POST /profiles", s.createProfilePage)
+	mux.HandleFunc("POST /profiles/import", s.importProfilePage)
+	mux.HandleFunc("POST /profiles/{id}/delete", s.deleteProfilePage)
 	mux.HandleFunc("GET /profiles/{id}", s.dashboardPage)
 	mux.HandleFunc("POST /profiles/{id}", s.updateProfilePage)
 	mux.HandleFunc("POST /profiles/{id}/goal", s.goalPage)
@@ -48,17 +76,32 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}", s.stepPage)
 	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
 	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)
-	mux.HandleFunc("GET /profiles/{id}/steps/{key}/coach", s.coachPage)
-	if s.demo {
+	mux.HandleFunc("POST /profiles/{id}/steps/{key}/coach", s.coachPage)
+	if s.opts.Demo {
 		mux.HandleFunc("POST /demo/advance", s.demoAdvance)
 		mux.HandleFunc("POST /demo/reset", s.demoReset)
 	}
 	mux.HandleFunc("GET /agent", s.agentPage)
-	mux.HandleFunc("POST /agent/fault", s.faultPage)
+	if s.faultsEnabled() {
+		mux.HandleFunc("POST /agent/fault", s.faultPage)
+	} else {
+		mux.HandleFunc("POST /agent/fault", http.NotFound)
+	}
+	mux.HandleFunc("GET /settings", s.settingsPage)
+	mux.HandleFunc("POST /settings/test", s.settingsTest)
+	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.loginSubmit)
+	mux.HandleFunc("POST /logout", s.logout)
+	mux.HandleFunc("GET /fragments/empty", s.emptyFragment)
+	mux.HandleFunc("GET /api/v1/providers", s.apiProviders)
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))
 
 	mux.HandleFunc("GET /api/v1/profiles", s.apiListProfiles)
 	mux.HandleFunc("POST /api/v1/profiles", s.apiCreateProfile)
+	mux.HandleFunc("POST /api/v1/profiles/import", s.apiImportProfile)
+	mux.HandleFunc("GET /api/v1/profiles/{id}/export", s.apiExportProfile)
+	mux.HandleFunc("DELETE /api/v1/profiles/{id}", s.apiDeleteProfile)
 	mux.HandleFunc("GET /api/v1/profiles/{id}", s.apiGetProfile)
 	mux.HandleFunc("PUT /api/v1/profiles/{id}", s.apiUpdateProfile)
 	mux.HandleFunc("PUT /api/v1/profiles/{id}/goal", s.apiSetGoal)
@@ -70,6 +113,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/v1/profiles/{id}/steps/{key}", s.apiStep)
 	mux.HandleFunc("POST /api/v1/profiles/{id}/debate", s.apiDebate)
 	mux.HandleFunc("GET /api/v1/skills", s.apiSkills)
+	mux.HandleFunc("DELETE /api/v1/skills/{id}/topics", s.apiDeleteTopics)
 	mux.HandleFunc("GET /api/v1/agent/runs", s.apiRuns)
 	return mux
 }

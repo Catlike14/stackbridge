@@ -1,0 +1,14 @@
+.git
+.github
+.claude
+.worklog
+bin
+dist
+stackbridge
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+docs/img
+*.swp

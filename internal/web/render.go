@@ -31,7 +31,9 @@ var pageFiles = map[string]string{
 	"profiles":  "profiles.html",
 	"dashboard": "dashboard.html",
 	"agent":     "agent.html",
+	"settings":  "settings.html",
 	"error":     "error.html",
+	"login":     "login.html",
 }
 
 // renderer holds the parsed templates: one set per page, plus the shared partials.
@@ -56,10 +58,19 @@ func newRenderer(svc *app.Service) (*renderer, error) {
 			}
 			return fmt.Sprintf("skill %d", id)
 		},
-		"pathEscape": url.PathEscape,
-		"saved":      func(st path.Step) int { return st.BaseMinutes - st.Minutes },
+		"pathEscape":   url.PathEscape,
+		"fallbackText": fallbackText,
+		"isGenerated":  func(key string) bool { return strings.HasPrefix(key, "gen-") },
+		"resourceHost": func(u string) string {
+			if p, err := url.Parse(u); err == nil {
+				return p.Hostname()
+			}
+			return ""
+		},
+		"httpsLink": func(u string) bool { return strings.HasPrefix(u, "https://") },
+		"saved":     func(st path.Step) int { return st.BaseMinutes - st.Minutes },
 	}
-	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "today.html", "debate.html", "coach.html", "agent_log.html", "notice.html"}
+	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "today.html", "debate.html", "coach.html", "agent_log.html", "notice.html", "test_result.html"}
 	base := template.New("").Funcs(funcs)
 	for _, f := range partialFiles {
 		if _, err := base.ParseFS(templateFS, "templates/"+f); err != nil {

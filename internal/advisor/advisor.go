@@ -82,6 +82,8 @@ func fallbackReason(err error) (reason, class string) {
 	switch {
 	case errors.Is(err, agent.ErrNoProvider):
 		return "No AI provider installed", "no_provider"
+	case errors.Is(err, agent.ErrCredentials):
+		return "AI provider rejected the credentials — check Settings", "credentials"
 	case errors.Is(err, agent.ErrTimeout):
 		return "AI timed out", "timeout"
 	case errors.Is(err, agent.ErrInvalidOutput):

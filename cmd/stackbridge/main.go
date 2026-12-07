@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -24,11 +27,12 @@ import (
 )
 
 const (
-	attemptTimeout  = 25 * time.Second
-	agentDeadline   = 45 * time.Second
-	shutdownTimeout = 5 * time.Second
-	// writeTimeout must exceed agentDeadline so slow AI calls can answer.
-	writeTimeout = 90 * time.Second
+	// shutdownTimeout is the grace period for in-flight requests.
+	shutdownTimeout = 10 * time.Second
+	// minWriteTimeout is the floor of the HTTP write timeout; writeMargin is
+	// added on top of the AI work a request can do (see serverWriteTimeout).
+	minWriteTimeout = 120 * time.Second
+	writeMargin     = 30 * time.Second
 )
 
 func main() {
@@ -59,43 +63,149 @@ func parseFault(s string) (agent.FaultMode, error) {
 	return "", fmt.Errorf("unknown STACKBRIDGE_LLM_FAULT %q (want error, timeout or garbage)", s)
 }
 
-// detectProviders returns the installed CLI providers with models applied.
-func detectProviders(spec, claudeModel, codexModel string) []agent.Completer {
-	ps := agent.Detect(spec)
-	for _, p := range ps {
-		switch c := p.(type) {
-		case *agent.ClaudeCLI:
-			c.Model = claudeModel
-		case *agent.CodexCLI:
-			c.Model = codexModel
-		}
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+// buildVersion returns the release version, falling back to the module
+// version recorded by the Go toolchain for development builds.
+func buildVersion() string {
+	if version != "dev" {
+		return version
 	}
-	return ps
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return version
 }
 
+// run dispatches to a subcommand; without one it serves.
 func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
-	fs := flag.NewFlagSet("stackbridge", flag.ContinueOnError)
-	addr := fs.String("addr", envOr(getenv, "STACKBRIDGE_ADDR", ":8080"), "listen address")
-	dbPath := fs.String("db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
-	seed := fs.Bool("seed", false, "create the demo profile if missing")
-	seedOnly := fs.Bool("seed-only", false, "seed the demo profile and exit")
-	// Parse errors are returned and printed once by main; usage only for -h.
+	if len(args) > 0 {
+		switch args[0] {
+		case "serve":
+			return serve(ctx, args[1:], getenv, stdout)
+		case "version":
+			fmt.Fprintln(stdout, "stackbridge", buildVersion())
+			return nil
+		case "backup":
+			return backup(ctx, args[1:], getenv, stdout)
+		case "healthcheck":
+			return healthcheck(ctx, args[1:], getenv, stdout)
+		}
+	}
+	return serve(ctx, args, getenv, stdout)
+}
+
+// newFlagSet returns a FlagSet whose parse errors are returned (and printed
+// once by main) rather than printed by the flag package.
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	return fs
+}
+
+// parseFlags parses args and prints usage to stdout for -h.
+func parseFlags(fs *flag.FlagSet, args []string, usage string, stdout io.Writer) (help bool, err error) {
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(stdout)
-			fmt.Fprintln(stdout, "Usage: stackbridge [flags]")
+			fmt.Fprintln(stdout, "Usage: "+usage)
 			fs.PrintDefaults()
-			return nil
+			return true, nil
 		}
+		return false, err
+	}
+	return false, nil
+}
+
+// backup copies the database to a new file.
+func backup(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
+	fs := newFlagSet("stackbridge backup")
+	dbPath := fs.String("db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
+	help, err := parseFlags(fs, args, "stackbridge backup [-db FILE] DEST (the source is opened read-only and never migrated)", stdout)
+	if err != nil || help {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(stdout, nil))
+	if fs.NArg() != 1 {
+		return errors.New("usage: stackbridge backup [-db FILE] DEST")
+	}
+	dst := fs.Arg(0)
+	if err := store.BackupFile(ctx, *dbPath, dst); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "backup written to", dst)
+	return nil
+}
 
-	fault, err := parseFault(getenv("STACKBRIDGE_LLM_FAULT"))
+// healthcheck succeeds when the server at -addr answers GET /healthz with 200.
+func healthcheck(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
+	fs := newFlagSet("stackbridge healthcheck")
+	addr := fs.String("addr", envOr(getenv, "STACKBRIDGE_ADDR", ":8080"), "server address")
+	help, err := parseFlags(fs, args, "stackbridge healthcheck [-addr ADDR]", stdout)
+	if err != nil || help {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+dialAddr(*addr)+"/healthz", nil)
+	if err != nil {
+		return fmt.Errorf("building request: %w", err)
+	}
+	client := &http.Client{
+		Timeout: healthTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("healthcheck: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+const healthTimeout = 5 * time.Second
+
+// dialAddr turns a listen address into one a client can dial: an empty or
+// wildcard host becomes the loopback address.
+func dialAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
+	cfg, err := loadConfig(args, getenv)
+	if errors.Is(err, flag.ErrHelp) {
+		printServeUsage(stdout, getenv)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
+	if err := checkListen(cfg.Addr, cfg.Password, cfg.AllowNoAuth); err != nil {
+		return err
+	}
+	log := newLogger(stdout, cfg)
+	if warnPlainHTTP(cfg.Addr, cfg.Password, cfg.CookieSecure) {
+		log.Warn("listening on a non-loopback address over plain HTTP; if other machines can reach this port, serve it behind an HTTPS reverse proxy and set STACKBRIDGE_COOKIE_SECURE=1 (expected inside a container published on 127.0.0.1)", "addr", cfg.Addr)
+	}
+	if cfg.Password == "" && cfg.AllowNoAuth {
+		log.Warn("no STACKBRIDGE_PASSWORD set; anyone who can reach the server has full access", "addr", cfg.Addr)
+	}
+
 	graph, err := skillgraph.Default()
 	if err != nil {
 		return fmt.Errorf("loading skill graph: %w", err)
@@ -104,57 +214,89 @@ func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer
 	if err != nil {
 		return fmt.Errorf("loading catalog: %w", err)
 	}
-	st, err := store.Open(ctx, *dbPath)
+	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer st.Close()
 
 	faults := &agent.FaultSwitch{}
-	faults.Set(fault)
+	faults.Set(cfg.LLMFault)
 	adv := &advisor.Advisor{Graph: graph, Catalog: cat, Recorder: st, Logger: log}
-	providers := detectProviders(getenv("STACKBRIDGE_PROVIDERS"),
-		envOr(getenv, "STACKBRIDGE_MODEL_CLAUDE", "haiku"), getenv("STACKBRIDGE_MODEL_CODEX"))
+	providers, warnings := agent.Providers(agent.ProviderConfig{
+		Spec:            cfg.Providers,
+		AnthropicModel:  cfg.AnthropicModel,
+		AnthropicEffort: cfg.AnthropicEffort,
+		OpenAIBaseURL:   cfg.OpenAIBaseURL,
+		OpenAIModel:     cfg.OpenAIModel,
+		OpenAIKey:       cfg.OpenAIKey,
+		ClaudeCLIModel:  cfg.ClaudeModel,
+		CodexCLIModel:   cfg.CodexModel,
+		Getenv:          getenv,
+		LookPath:        exec.LookPath,
+	})
+	for _, w := range warnings {
+		log.Warn(w)
+	}
+	var infos []agent.ProviderInfo
 	if len(providers) == 0 {
-		log.Warn("no LLM provider found; AI features will use rule-based fallbacks")
+		log.Warn("no LLM provider configured; AI features will use rule-based fallbacks")
 	} else {
 		names := make([]string, len(providers))
 		for i, p := range providers {
 			names[i] = p.Name()
+			infos = append(infos, agent.Describe(p))
 		}
-		log.Info("LLM providers detected", "providers", names)
+		log.Info("LLM providers configured", "providers", names)
 		adv.Chain = &agent.Chain{
 			Providers:      providers,
-			AttemptTimeout: attemptTimeout,
-			Deadline:       agentDeadline,
+			AttemptTimeout: cfg.AttemptTimeout,
+			Deadline:       cfg.Deadline,
+			MaxConcurrent:  cfg.MaxConcurrent,
 			Recorder:       st,
 			Faults:         faults,
 			Logger:         log,
 		}
 	}
-	demo := getenv("STACKBRIDGE_DEMO") == "1"
-	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: demo, Log: log}
+	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: cfg.Demo, Log: log,
+		TopicsBudget: cfg.Deadline}
 
-	if *seed || *seedOnly {
+	if cfg.Seed || cfg.SeedOnly {
 		id, err := svc.Seed(ctx)
 		if err != nil {
 			return fmt.Errorf("seeding: %w", err)
 		}
 		log.Info("demo profile ready", "id", id)
-		if *seedOnly {
+		if cfg.SeedOnly {
 			return nil
 		}
 	}
 
+	var auth *web.Auth
+	if cfg.Password != "" {
+		if auth, err = web.NewAuth(ctx, cfg.Password, st); err != nil {
+			return fmt.Errorf("setting up login: %w", err)
+		}
+		auth.SecureCookies = cfg.CookieSecure
+	}
 	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           web.NewServer(svc, faults, demo, log),
+		Addr: cfg.Addr,
+		Handler: web.NewServer(svc, web.Options{
+			Faults:         faults,
+			FaultInjection: cfg.FaultInjection,
+			Demo:           cfg.Demo,
+			Log:            log,
+			Providers:      infos,
+			AttemptTimeout: cfg.AttemptTimeout,
+			Deadline:       cfg.Deadline,
+			Auth:           auth,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
-		WriteTimeout:      writeTimeout,
+		WriteTimeout:      serverWriteTimeout(cfg.Deadline, cfg.Deadline),
 	}
 	errc := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", *addr)
+		log.Info("listening", "addr", cfg.Addr)
 		errc <- srv.ListenAndServe()
 	}()
 	select {
@@ -166,7 +308,21 @@ func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("shutdown: %w", err)
+		log.Warn("graceful shutdown incomplete; closing connections", "err", err)
+		_ = srv.Close()
 	}
 	return nil
+}
+
+// newLogger builds the logger chosen by cfg.
+func newLogger(w io.Writer, cfg config) *slog.Logger {
+	level := slog.LevelInfo
+	if cfg.LogLevel == "debug" {
+		level = slog.LevelDebug
+	}
+	opts := &slog.HandlerOptions{Level: level}
+	if cfg.LogFormat == "json" {
+		return slog.New(slog.NewJSONHandler(w, opts))
+	}
+	return slog.New(slog.NewTextHandler(w, opts))
 }

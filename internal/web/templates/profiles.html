@@ -9,6 +9,14 @@
   {{else}}<p class="muted">No profile yet. Create one below.</p>{{end}}
 </section>
 <section class="card">
+  <h2>Import a profile</h2>
+  <form method="post" action="/profiles/import" enctype="multipart/form-data" class="row">
+    <input type="file" name="file" accept="application/json,.json" required>
+    <button class="btn secondary" type="submit">Import</button>
+  </form>
+  <p class="muted">Upload a JSON file exported from StackBridge (up to 1 MiB).</p>
+</section>
+<section class="card">
   <h2>New profile</h2>
   <form method="post" action="/profiles" class="grid">
     <label>Name<input name="name" required></label>

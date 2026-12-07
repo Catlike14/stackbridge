@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Catlike14/stackbridge/internal/advisor"
@@ -33,6 +34,12 @@ type Service struct {
 	Now func() time.Time
 	// Demo enables the simulated clock offset; without it the offset is ignored.
 	Demo bool
+	// TopicsBudget bounds one round of AI topic generation; cmd sets it to the
+	// AI deadline. 0 falls back to topicsTimeout.
+	TopicsBudget time.Duration
+	// topicsTimeout bounds one round of AI topic generation; 0 means
+	// defaultTopicsTimeout.
+	topicsTimeout time.Duration
 	// Log receives warnings; nil means slog.Default.
 	Log *slog.Logger
 }
@@ -285,7 +292,16 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 	if err != nil {
 		return Regenerated{}, fmt.Errorf("loading completions: %w", err)
 	}
-	steps := path.WithProgress(path.Build(gaps, s.Catalog), cs)
+	stored, err := s.storedTopics(ctx, gaps)
+	if err != nil {
+		return Regenerated{}, err
+	}
+	if useAI {
+		// Generated topics are per skill and reusable, so they are saved even
+		// when the path save below turns out to be stale.
+		s.generateTopics(ctx, gaps, stored)
+	}
+	steps := path.WithProgress(path.Build(gaps, topicSource{cat: s.Catalog, stored: stored}), cs)
 
 	out := Regenerated{}
 	var adj []path.Adjustment
@@ -325,6 +341,114 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 	out.Path = saved
 	out.Diff = path.Compare(old, saved.Steps)
 	return out, nil
+}
+
+// maxGeneratedSkills bounds the skills one Regenerate asks the AI to write
+// topics for.
+const maxGeneratedSkills = 3
+
+// defaultTopicsTimeout bounds the whole concurrent topic generation so
+// Regenerate stays within the server's write timeout.
+const defaultTopicsTimeout = 60 * time.Second
+
+// topicSource serves catalog topics first and stored AI-written topics for
+// skills the catalog does not cover.
+type topicSource struct {
+	cat    *catalog.Catalog
+	stored map[int][]catalog.Topic
+}
+
+// Topics implements path.TopicSource.
+func (t topicSource) Topics(skillID int) []catalog.Topic {
+	if ts := t.cat.Topics(skillID); len(ts) > 0 {
+		return ts
+	}
+	return t.stored[skillID]
+}
+
+// storedTopics loads the stored generated topics of every gap skill the
+// catalog has no topics for.
+func (s *Service) storedTopics(ctx context.Context, gaps []gap.Gap) (map[int][]catalog.Topic, error) {
+	stored := map[int][]catalog.Topic{}
+	for _, g := range gaps {
+		if len(s.Catalog.Topics(g.SkillID)) > 0 {
+			continue
+		}
+		ts, err := s.Store.GeneratedTopics(ctx, g.SkillID)
+		if err != nil {
+			return nil, fmt.Errorf("loading generated topics: %w", err)
+		}
+		if len(ts) > 0 {
+			stored[g.SkillID] = ts
+		}
+	}
+	return stored, nil
+}
+
+// generateTopics asks the AI, concurrently, for topics of up to
+// maxGeneratedSkills gap skills that have neither catalog nor stored topics.
+// It saves the answers and adds them to stored; failures are not errors, the
+// path then uses generic steps for those skills.
+func (s *Service) generateTopics(ctx context.Context, gaps []gap.Gap, stored map[int][]catalog.Topic) {
+	var todo []gap.Gap
+	for _, g := range gaps {
+		if len(todo) == maxGeneratedSkills {
+			break
+		}
+		if len(s.Catalog.Topics(g.SkillID)) == 0 && len(stored[g.SkillID]) == 0 {
+			todo = append(todo, g)
+		}
+	}
+	timeout := s.topicsTimeout
+	if s.TopicsBudget > 0 {
+		timeout = s.TopicsBudget
+	}
+	if timeout <= 0 {
+		timeout = defaultTopicsTimeout
+	}
+	gctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	results := make([]advisor.Result[[]catalog.Topic], len(todo))
+	var wg sync.WaitGroup
+	for i, g := range todo {
+		sk, ok := s.Graph.Skill(g.SkillID)
+		if !ok {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = s.Advisor.GenerateTopics(gctx, sk, g.Current, g.Target)
+		}()
+	}
+	wg.Wait()
+	for i, g := range todo {
+		res := results[i]
+		if len(res.Value) == 0 {
+			continue
+		}
+		// A concurrent Regenerate may have stored its own set first; build the
+		// path from whatever was persisted so every step key exists in the store.
+		kept, err := s.Store.FillGeneratedTopics(ctx, g.SkillID, res.Provider, res.Value)
+		if err != nil {
+			s.logger().Warn("saving generated topics", "skill", g.SkillID, "err", err)
+			continue
+		}
+		stored[g.SkillID] = kept
+		s.logger().Info("saved generated topics", "skill", g.SkillID, "count", len(kept), "provider", res.Provider)
+	}
+}
+
+// DeleteGeneratedTopics forgets the AI-written topics of a skill; the next
+// Regenerate with AI writes new ones.
+func (s *Service) DeleteGeneratedTopics(ctx context.Context, skillID int) error {
+	if _, ok := s.Graph.Skill(skillID); !ok {
+		return fmt.Errorf("unknown skill %d: %w", skillID, store.ErrNotFound)
+	}
+	if err := s.Store.DeleteGeneratedTopics(ctx, skillID); err != nil {
+		return fmt.Errorf("deleting generated topics: %w", err)
+	}
+	return nil
 }
 
 // AcceptOrder saves the latest path with its open steps in the given order.

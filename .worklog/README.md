@@ -73,7 +73,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Why:** a container would not see the host's logged-in `claude`/`codex` CLIs, so the agent feature would always fall back. Trade-off: the reviewer needs Go installed.
 - **Agent's role:** Raised by the agent when choosing the LLM integration.
 - **Commits:** `585e741`, `886557a`, `b88df88`
-- **Looking back:** Same. The CLIs answer in 3–15 s, which shapes the UX (spinners, timeouts). A container image would need an API-key provider.
+- **Looking back:** Reversed for v0.2 by D9: the CLIs answer in 3–15 s, which shapes the UX, and a container image can't see them, so the image ships with API-key providers and the CLIs stay a host-only option.
 
 ### D6. A small curriculum layer on top of the skill graph
 
@@ -111,8 +111,58 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Commits:** `84b139a`, `48457e6`
 - **Looking back:** Same. A live run shows the agent pushing back with real prerequisites instead of agreeing with the user.
 
+## Self-hosting release (v0.2.0)
+
+### D9. Anyone can run it: API providers, a Docker image and release binaries
+
+- **When:** before submission
+- **Area:** agent setup, tooling
+- **Context:** D3 only used headless CLIs and D5 ran on the host, because a container can't see a logged-in CLI. To let others self-host StackBridge it needs an install that works without Go and an AI that works with just an API key.
+- **Options considered:** only the Anthropic API; only an OpenAI-compatible API; both plus the existing CLIs. Source-only install; static binaries; a Docker image; a hosted service.
+- **Choice:** an `anthropic` provider on the official Go SDK (structured outputs, server-side fallbacks, SDK retries off) and an `openai` provider over stdlib `net/http` for any OpenAI-compatible server (OpenAI, Ollama, LM Studio, OpenRouter) with strict `json_schema`. A registry builds the chain from `STACKBRIDGE_PROVIDERS` (`auto` by default, `none`, or a list) and enables a provider only when its key or binary is present; keys come from the environment only and are never logged or rendered. A settings page shows the chain and tests each provider. Shipped as static binaries (linux, darwin, windows × amd64, arm64, with `SHA256SUMS`) and a distroless non-root image with a `/data` volume and a `healthcheck` subcommand; CI runs `make lint test race smoke`; a tag builds the release and a multi-arch image. MIT license.
+- **Why:** it keeps the D3 chain, retries, validation and fallbacks unchanged and adds more ways to fail well; pure-Go SQLite means `CGO_ENABLED=0` and one binary is the whole product. Trade-off: a second runtime dependency (the SDK), and the image has no `claude` or `codex` CLI, so in Docker you use an API provider.
+- **Agent's role:** Reviewers pushed for permanent-versus-retryable error classes and a test that no key can leak into logs, pages or errors. README claims were checked against the code (which variables each provider reads).
+- **Commits:** `25b3bcf`, `584dd40`, `302a69a`, `2072eb3`, `c1c6dba`, `1d42930`, `607153e`
+- **Looking back:** The Anthropic SDK can also read saved credentials, but the registry only checks the environment so that "configured" is predictable. The workflows have not run on GitHub yet.
+
+### D10. Optional single-user login, loopback by default, CSP and CSRF
+
+- **When:** before submission
+- **Area:** security
+- **Context:** v0.1 had no auth. A self-hosted container is one `-p` flag away from the LAN.
+- **Options considered:** accounts and roles; a reverse-proxy-only story; one optional password plus a safe default.
+- **Choice:** `STACKBRIDGE_PASSWORD` enables an HMAC-signed session cookie and Basic auth for the API; the default listen address is `127.0.0.1:8080`, and a non-loopback address without a password refuses to start unless `STACKBRIDGE_ALLOW_NO_AUTH=1`. Cross-origin protection from `net/http`, a strict CSP (no inline script or style) and fault injection only behind a flag. A login limiter keyed by client address.
+- **Why:** the safe path is the default and unsafe use needs an explicit word in the config. Trade-off: no multi-user support, and the limiter cannot tell clients apart behind a proxy.
+- **Agent's role:** Review rounds found that the limiter could lock out valid logins and that a password change must revoke sessions; both were fixed.
+- **Commits:** `36281b0`, `49e317c`, `931d222`, `7b07c9e`
+- **Looking back:** Removing inline `hx-on` handlers was the main UI change the CSP needed.
+
+### D11. Agent-written topics for skills without a curriculum
+
+- **When:** before submission
+- **Area:** agent features
+- **Context:** D6's curriculum is hand-written for the demo skills; any other gap skill got one generic step.
+- **Options considered:** grow the hand-written curriculum; let the agent write topics on every regenerate; let it write them once per skill and store them.
+- **Choice:** Regenerate with AI asks the agent for 2–8 topics for up to three uncovered skills, validates them strictly (https-only links, bounded text, backward-only prerequisites), stores them per skill and reuses them. They carry an "AI topic" badge and can be deleted.
+- **Why:** paths become useful beyond the demo skills, while a hostile model answer can't inject a link or a cycle. Trade-off: one slower regenerate per new skill, bounded by a timeout.
+- **Agent's role:** A reviewer found that generation could outlive the HTTP write timeout; it now has its own deadline.
+- **Commits:** `b30c884`, `2144e53`
+- **Looking back:** Storing per skill keeps the cost to one call per skill.
+
+### D12. Data you can take with you: migrations, backup, export, import, delete
+
+- **When:** before submission
+- **Area:** data
+- **Context:** Self-hosters upgrade versions, move machines and expect to delete their data.
+- **Options considered:** copy the SQLite file only; a JSON export per profile; ad-hoc schema changes.
+- **Choice:** numbered embedded migrations tracked by `PRAGMA user_version` (a v0.1 database upgrades in place); `stackbridge backup` uses `VACUUM INTO`; a profile exports to and imports from JSON (`format_version` 1, one transaction, bounded sizes and lengths, catalog links taken from the catalog), and can be deleted.
+- **Why:** an upgrade can't lose rows and an import can't leave a half-written profile or a page that never renders. Trade-off: generated topics are not part of the export.
+- **Agent's role:** The plan listed hostile inputs up front (malformed import, forged prerequisites, `javascript:` links); a reviewer then found that huge step minutes could hang the schedule, now capped.
+- **Commits:** `6e1bd10`, `e8d1313`, `ba80f80`, `a85daa6`, `ff2fe68`
+- **Looking back:** Per-profile export is simpler to validate than a whole-database dump.
+
 ## Anything else
 
 - **How the agents worked:** Opus planned and reviewed. Each plan task went to a fresh Sonnet implementer, then a fresh reviewer (Opus for the agent chain and advisor), with fix rounds until clean. A final whole-repo review on Opus found 3 important issues, all fixed before submission. Codex reviewed adversarially twice: the design on day 4, and the finished code at the end (10 important findings, fixed in two rounds and re-checked by Codex; a few rare races are left as known limitations).
-- **Known limitations:** single user, no auth. Progress inside a step split across days isn't saved, so the next session restarts at part 1. The `codex` provider runs in a read-only sandbox that can still read local files. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. One intermediate commit (`ed8a5ac`) doesn't compile on its own; the next commit fixes it, and history was not rewritten.
-- **Next:** agent-generated topics for skills without a curriculum, an API-key provider, path history view.
+- **Known limitations:** single user; auth is one optional password. Progress inside a step split across days isn't saved, so the next session restarts at part 1. The `codex` provider runs in a read-only sandbox that can still read local files. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. One intermediate commit (`ed8a5ac`) doesn't compile on its own; the next commit fixes it, and history was not rewritten.
+- **Next:** path history view; a published release and a second look at the limiter behind proxies.

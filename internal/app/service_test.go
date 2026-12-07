@@ -41,11 +41,18 @@ type fakeAI struct {
 	onTransfer func()
 	// onGoal, when set, runs during every goal call.
 	onGoal func()
+	// onTopics, when set, runs during every topics call.
+	onTopics func()
 }
 
 func (f *fakeAI) Name() string { return "fake" }
 
-func (f *fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+func (f *fakeAI) Complete(ctx context.Context, req agent.Request) (agent.Completion, error) {
+	out, err := f.complete(ctx, req)
+	return agent.Completion{Output: out}, err
+}
+
+func (f *fakeAI) complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
 	f.calls.Add(1)
 	if req.Feature == "transfer" {
 		if f.onTransfer != nil {
@@ -57,6 +64,9 @@ func (f *fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage
 		}
 		return json.RawMessage(`{"adjustments":[{"key":"` + m[1] +
 			`","mode":"shorten","minutes":5,"reason":"You know this from PHP","evidence_skill_id":1}]}`), nil
+	}
+	if req.Feature == "topics" && f.onTopics != nil {
+		f.onTopics()
 	}
 	if req.Feature == "goal" && f.onGoal != nil {
 		f.onGoal()
@@ -632,5 +642,208 @@ func TestAcceptOrderRejectsBrokenPrerequisites(t *testing.T) {
 	slices.Reverse(order)
 	if _, err := s.AcceptOrder(ctx, id, r.Path.Version, order); !errors.Is(err, path.ErrBadOrder) {
 		t.Fatalf("err = %v, want ErrBadOrder", err)
+	}
+}
+
+const skRedis = 19
+
+const redisTopics = `{"topics":[
+ {"title":"Redis data types","level":1,"minutes":30,"resource":"https://redis.io/docs/data-types/","requires":[]},
+ {"title":"Key expiry and eviction","level":1,"minutes":20,"resource":"","requires":[0]},
+ {"title":"Replication and persistence","level":3,"minutes":60,"resource":"","requires":[1]}]}`
+
+func genKeys(steps []path.Step) (gen, generic []string) {
+	for _, st := range steps {
+		if st.SkillID != skRedis {
+			continue
+		}
+		if strings.HasPrefix(st.Key, "gen-") {
+			gen = append(gen, st.Key)
+		} else {
+			generic = append(generic, st.Key)
+		}
+	}
+	return gen, generic
+}
+
+func TestRegenerateUsesGeneratedTopics(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("failing AI gives generic steps only", func(t *testing.T) {
+		s, _ := newService(t) // the fake has no "topics" answer
+		id := mustCreate(t, s, phpDev())
+		if err := s.AddGap(ctx, id, skRedis, profile.Advanced); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Regenerate(ctx, id, 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gen, generic := genKeys(r.Path.Steps)
+		if len(gen) != 0 || len(generic) != 4 {
+			t.Fatalf("gen = %v, generic = %v", gen, generic)
+		}
+	})
+
+	t.Run("generated then reused", func(t *testing.T) {
+		s, ai := newService(t)
+		ai.answers["topics"] = redisTopics
+		id := mustCreate(t, s, phpDev())
+		if err := s.AddGap(ctx, id, skRedis, profile.Advanced); err != nil {
+			t.Fatal(err)
+		}
+		r1, err := s.Regenerate(ctx, id, 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gen, generic := genKeys(r1.Path.Steps)
+		want := []string{
+			advisor.TopicKey(skRedis, "Redis data types"),
+			advisor.TopicKey(skRedis, "Key expiry and eviction"),
+			advisor.TopicKey(skRedis, "Replication and persistence"),
+		}
+		if !slices.Equal(gen, want) {
+			t.Fatalf("gen = %v, want %v", gen, want)
+		}
+		// Levels 2 and 4 are not reached by a generated topic.
+		if !slices.Equal(generic, []string{"skill-19-l2", "skill-19-l4"}) {
+			t.Fatalf("generic = %v", generic)
+		}
+		stored, err := s.Store.GeneratedTopics(ctx, skRedis)
+		if err != nil || len(stored) != 3 {
+			t.Fatalf("stored = %v, %v", stored, err)
+		}
+		// The rules-based Regenerate reuses the stored topics and asks no one.
+		before := ai.calls.Load()
+		r2, err := s.Regenerate(ctx, id, 1, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := ai.calls.Load(); n != before {
+			t.Errorf("AI calls = %d, want %d", n, before)
+		}
+		if gen, _ = genKeys(r2.Path.Steps); !slices.Equal(gen, want) {
+			t.Errorf("reused gen = %v", gen)
+		}
+		// A later AI Regenerate does not ask again for the topics.
+		var topicCalls int
+		ai.onTopics = func() { topicCalls++ }
+		if _, err := s.Regenerate(ctx, id, 2, true); err != nil {
+			t.Fatal(err)
+		}
+		if topicCalls != 0 {
+			t.Errorf("topics regenerated %d times", topicCalls)
+		}
+	})
+
+	t.Run("rules regenerate does not generate", func(t *testing.T) {
+		s, ai := newService(t)
+		ai.answers["topics"] = redisTopics
+		id := mustCreate(t, s, phpDev())
+		if err := s.AddGap(ctx, id, skRedis, profile.Advanced); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Regenerate(ctx, id, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gen, _ := genKeys(r.Path.Steps); len(gen) != 0 || ai.calls.Load() != 0 {
+			t.Errorf("gen = %v, calls = %d", gen, ai.calls.Load())
+		}
+	})
+
+	t.Run("at most three skills", func(t *testing.T) {
+		s, ai := newService(t)
+		ai.answers["topics"] = redisTopics
+		var n atomic.Int32
+		ai.onTopics = func() { n.Add(1) }
+		id := mustCreate(t, s, phpDev())
+		for _, sk := range []int{19, 7, 75, 26, 33} { // none has curriculum topics
+			if err := s.AddGap(ctx, id, sk, profile.Intermediate); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.Regenerate(ctx, id, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		if n.Load() != 3 {
+			t.Errorf("topic calls = %d, want 3", n.Load())
+		}
+	})
+}
+
+func TestDeleteGeneratedTopics(t *testing.T) {
+	ctx := context.Background()
+	s, ai := newService(t)
+	ai.answers["topics"] = redisTopics
+	id := mustCreate(t, s, phpDev())
+	if err := s.AddGap(ctx, id, skRedis, profile.Advanced); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Regenerate(ctx, id, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteGeneratedTopics(ctx, skRedis); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := s.Store.GeneratedTopics(ctx, skRedis); len(st) != 0 {
+		t.Errorf("stored = %v", st)
+	}
+}
+
+// blockingAI blocks every topics call until its context is done.
+type blockingAI struct{}
+
+func (blockingAI) Name() string { return "blocking" }
+
+func (blockingAI) Complete(ctx context.Context, req agent.Request) (agent.Completion, error) {
+	if req.Feature == "topics" {
+		<-ctx.Done()
+	}
+	return agent.Completion{}, agent.ErrUnavailable
+}
+
+func TestRegenerateBoundsTopicGeneration(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	s.Advisor.Chain.Providers = []agent.Completer{blockingAI{}}
+	s.Advisor.Chain.AttemptTimeout = 30 * time.Second
+	s.Advisor.Chain.Deadline = 30 * time.Second
+	s.topicsTimeout = 100 * time.Millisecond
+	id := mustCreate(t, s, phpDev())
+	if err := s.AddGap(ctx, id, skRedis, profile.Advanced); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r, err := s.Regenerate(ctx, id, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("Regenerate took %v", time.Since(start))
+	}
+	gen, generic := genKeys(r.Path.Steps)
+	if len(gen) != 0 || len(generic) != 4 {
+		t.Fatalf("gen = %v, generic = %v", gen, generic)
+	}
+}
+
+func TestRegenerateHonoursTopicsBudget(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	s.Advisor.Chain.Providers = []agent.Completer{blockingAI{}}
+	s.Advisor.Chain.AttemptTimeout = 30 * time.Second
+	s.Advisor.Chain.Deadline = 30 * time.Second
+	s.TopicsBudget = 100 * time.Millisecond
+	id := mustCreate(t, s, phpDev())
+	if err := s.AddGap(ctx, id, skRedis, profile.Advanced); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := s.Regenerate(ctx, id, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("Regenerate took %v", time.Since(start))
 	}
 }

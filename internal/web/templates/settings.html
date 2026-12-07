@@ -1,0 +1,20 @@
+{{define "content"}}
+<h1>Settings</h1>
+<section class="card">
+  <h2>AI providers</h2>
+  <p class="muted">Providers are tried in this order. API keys are read from the environment and are never shown.</p>
+  {{if .Providers}}
+  <table class="zebra"><thead><tr><th>Provider</th><th>Kind</th><th>Model</th><th>Status</th><th></th></tr></thead><tbody>
+  {{range .Providers}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Kind}}</td><td>{{.Model}}</td><td><span id="test-{{.Name}}" class="muted" role="status"></span></td><td class="right"><button class="btn secondary" type="button" hx-post="/settings/test?provider={{.Name}}" hx-target="#test-{{.Name}}" hx-swap="innerHTML" hx-disabled-elt="this">Test</button></td></tr>{{end}}
+  </tbody></table>
+  {{else}}<p class="muted">No AI provider is configured; AI features use the rule-based fallbacks.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Limits</h2>
+  <table class="zebra"><tbody>
+  <tr><td>Attempt timeout</td><td>{{.AttemptTimeout}}</td></tr>
+  <tr><td>Overall AI deadline</td><td>{{.Deadline}}</td></tr>
+  <tr><td>Schema version</td><td>{{.Schema}}</td></tr>
+  </tbody></table>
+</section>
+{{end}}

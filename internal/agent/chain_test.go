@@ -16,17 +16,22 @@ import (
 type stubCompleter struct {
 	name  string
 	fn    func(ctx context.Context, req Request) (json.RawMessage, error)
+	usage Usage
 	mu    sync.Mutex
 	calls int
 }
 
 func (s *stubCompleter) Name() string { return s.name }
 
-func (s *stubCompleter) Complete(ctx context.Context, req Request) (json.RawMessage, error) {
+func (s *stubCompleter) Complete(ctx context.Context, req Request) (Completion, error) {
 	s.mu.Lock()
 	s.calls++
 	s.mu.Unlock()
-	return s.fn(ctx, req)
+	out, err := s.fn(ctx, req)
+	if err != nil {
+		return Completion{}, err
+	}
+	return Completion{Output: out, Usage: s.usage}, nil
 }
 
 func (s *stubCompleter) Calls() int {
@@ -406,5 +411,104 @@ func TestChainPermanentErrorSkipsRetry(t *testing.T) {
 	res, err := c.Do(context.Background(), Request{Feature: "t"}, nil)
 	if err != nil || res.Provider != "b" || a.Calls() != 1 {
 		t.Fatalf("res=%+v err=%v a.calls=%d (permanent must not retry but must fall through)", res, err, a.Calls())
+	}
+}
+
+func TestChainMaxConcurrent(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	blocker := &stubCompleter{name: "p", fn: func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			return json.RawMessage(`{}`), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	rec := &memRecorder{}
+	c := &Chain{Providers: []Completer{blocker}, MaxConcurrent: 1, Recorder: rec}
+
+	first := make(chan error, 1)
+	go func() { _, err := c.Do(context.Background(), Request{Feature: "f"}, nil); first <- err }()
+	<-started
+
+	ctx, cancel := context.WithCancel(context.Background())
+	second := make(chan error, 1)
+	go func() { _, err := c.Do(ctx, Request{Feature: "f"}, nil); second <- err }()
+	time.Sleep(50 * time.Millisecond)
+	if n := blocker.Calls(); n != 1 {
+		t.Fatalf("second call started while the slot was taken: calls = %d", n)
+	}
+	cancel()
+	if err := <-second; !errors.Is(err, context.Canceled) {
+		t.Fatalf("second err = %v, want context.Canceled", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first err = %v", err)
+	}
+	if n := len(rec.Runs()); n != 1 {
+		t.Errorf("recorded %d runs, want 1", n)
+	}
+	// The slot is free again.
+	if _, err := c.Do(context.Background(), Request{Feature: "f"}, nil); err != nil {
+		t.Fatalf("third call: %v", err)
+	}
+}
+
+func TestChainRecordsUsage(t *testing.T) {
+	s := okStub("p", `{"a":1}`)
+	s.usage = Usage{InputTokens: 10, OutputTokens: 20}
+	rec := &memRecorder{}
+	c := &Chain{Providers: []Completer{s}, Recorder: rec}
+	res, err := c.Do(context.Background(), Request{Feature: "f"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Usage{InputTokens: 10, OutputTokens: 20}
+	if res.Usage != want {
+		t.Errorf("Result.Usage = %+v", res.Usage)
+	}
+	if runs := rec.Runs(); len(runs) != 1 || runs[0].Usage != want {
+		t.Errorf("runs = %+v", runs)
+	}
+}
+
+func TestChainQueuedCallHonoursDeadline(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	hung := &stubCompleter{name: "p", fn: func(_ context.Context, _ Request) (json.RawMessage, error) {
+		started <- struct{}{}
+		<-release // ignores ctx on purpose
+		return json.RawMessage(`{}`), nil
+	}}
+	c := &Chain{Providers: []Completer{hung}, MaxConcurrent: 1, Deadline: 150 * time.Millisecond}
+	go func() { _, _ = c.Do(context.Background(), Request{Feature: "f"}, nil) }()
+	defer close(release)
+	<-started
+
+	done := make(chan error, 1)
+	go func() { _, err := c.Do(context.Background(), Request{Feature: "f"}, nil); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrTimeout) {
+			t.Errorf("err = %v, want ErrTimeout", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued call waited past the chain deadline")
+	}
+}
+
+func TestChainRecordsCappedSingleLineDetail(t *testing.T) {
+	long := &stubCompleter{name: "p", fn: func(context.Context, Request) (json.RawMessage, error) {
+		return nil, fmt.Errorf("boom\n%s: %w", strings.Repeat("x", 1000), ErrPermanent)
+	}}
+	rec := &memRecorder{}
+	c := &Chain{Providers: []Completer{long}, Recorder: rec}
+	_, _ = c.Do(context.Background(), Request{Feature: "f"}, nil)
+	runs := rec.Runs()
+	if len(runs) != 1 || len([]rune(runs[0].Detail)) > 200 || strings.ContainsAny(runs[0].Detail, "\n\r") {
+		t.Errorf("detail = %q", runs[0].Detail)
 	}
 }

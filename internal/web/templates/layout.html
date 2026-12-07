@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · StackBridge</title>
+<meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/htmx.min.js" defer></script>
 </head>
@@ -11,7 +12,7 @@
 <header class="topbar">
   <div class="wrap bar">
     <a class="brand" href="/">Stack<span>Bridge</span></a>
-    <nav><a href="/">Profiles</a><a href="/agent">Agent log</a></nav>
+    {{if not .Bare}}<nav><a href="/">Profiles</a><a href="/agent">Agent log</a><a href="/settings">Settings</a>{{if .Authed}}<form class="inline" method="post" action="/logout"><button class="btn ghost small" type="submit">Log out</button></form>{{end}}</nav>{{end}}
   </div>
 </header>
 {{if .Demo}}<div class="demo-banner">Demo mode — seeded data and the simulated clock are enabled.{{if .Simulated}} Simulated date: <strong>{{.Simulated}}</strong>.{{end}}</div>{{end}}

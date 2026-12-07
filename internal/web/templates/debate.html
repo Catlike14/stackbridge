@@ -11,7 +11,7 @@
     {{range .Reply.Order}}<input type="hidden" name="order" value="{{.}}">{{end}}
     <button class="btn primary" type="submit">Accept</button>
   </form>
-  <button class="btn ghost" type="button" hx-on:click="document.getElementById('debate-out').innerHTML=''">Keep mine</button>
+  <button class="btn ghost" type="button" hx-get="/fragments/empty" hx-target="#debate-out" hx-swap="innerHTML">Keep mine</button>
   </div>
   {{end}}
 </div>{{end}}

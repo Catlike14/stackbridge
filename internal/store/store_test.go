@@ -209,6 +209,23 @@ func TestRunsNewestFirst(t *testing.T) {
 	}
 }
 
+func TestRunsTokensRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	err := s.RecordRun(ctx, agent.Run{Feature: "goal", Provider: "p", Outcome: agent.OK,
+		Usage: agent.Usage{InputTokens: 10, OutputTokens: 20}, At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.Runs(ctx, 1)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("Runs = %v, %v", runs, err)
+	}
+	if runs[0].Usage != (agent.Usage{InputTokens: 10, OutputTokens: 20}) {
+		t.Errorf("usage = %+v", runs[0].Usage)
+	}
+}
+
 func TestSettings(t *testing.T) {
 	ctx := context.Background()
 	s := open(t)
@@ -382,5 +399,19 @@ func TestConcurrentOverridesDoNotLoseUpdates(t *testing.T) {
 	}
 	if len(ov.Add) != 10 || len(ov.Remove) != 10 {
 		t.Fatalf("lost updates: add=%d remove=%d, want 10 and 10", len(ov.Add), len(ov.Remove))
+	}
+}
+
+func TestInitSetting(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	for _, tc := range []struct{ try, want string }{{"first", "first"}, {"second", "first"}} {
+		got, err := s.InitSetting(ctx, "init", tc.try)
+		if err != nil || got != tc.want {
+			t.Errorf("InitSetting(%q) = %q, %v; want %q", tc.try, got, err, tc.want)
+		}
+	}
+	if v, _ := s.Setting(ctx, "init"); v != "first" {
+		t.Errorf("Setting = %q", v)
 	}
 }

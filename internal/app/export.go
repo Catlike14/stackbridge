@@ -1,0 +1,461 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/gap"
+	"github.com/Catlike14/stackbridge/internal/path"
+	"github.com/Catlike14/stackbridge/internal/profile"
+	"github.com/Catlike14/stackbridge/internal/store"
+)
+
+// ExportFormatVersion is the only export format this build reads and writes.
+const ExportFormatVersion = 1
+
+// Bounds on an imported file. Curriculum steps last at most 90 minutes, so a
+// day is generous, and it keeps the schedule loop short.
+const (
+	maxExportSteps = 1000
+	maxStepMinutes = 24 * 60
+	maxNameLen     = 200  // names, titles, keys, source and provider
+	maxTextLen     = 2000 // goal text, reasons and resources
+	maxListLen     = 500  // skills, requirements, overrides, completions
+	maxRequires    = 20   // prerequisites of one step
+)
+
+// Export is the portable JSON form of one profile: its skills, goal,
+// requirements, gap overrides, step completions and latest path. Generated
+// topics are per skill, not per profile, so they are not included.
+type Export struct {
+	FormatVersion int                `json:"format_version"`
+	ExportedAt    time.Time          `json:"exported_at"`
+	Profile       ExportProfile      `json:"profile"`
+	Requirements  []ExportSkillLevel `json:"requirements"`
+	Overrides     ExportOverrides    `json:"overrides"`
+	Completions   []ExportCompletion `json:"completions"`
+	// Path is the latest path version; nil when the profile has none.
+	Path *ExportPath `json:"path"`
+}
+
+// ExportSkillLevel is a skill with a level, used for skills and requirements.
+type ExportSkillLevel struct {
+	SkillID int           `json:"skill_id"`
+	Level   profile.Level `json:"level"`
+}
+
+// ExportGoal is the goal of an exported profile.
+type ExportGoal struct {
+	Kind profile.GoalKind `json:"kind"`
+	Text string           `json:"text"`
+}
+
+// ExportProfile is the profile part of an Export.
+type ExportProfile struct {
+	Name            string             `json:"name"`
+	YearsExperience int                `json:"years_experience"`
+	HomeSkillID     int                `json:"home_skill_id"`
+	Skills          []ExportSkillLevel `json:"skills"`
+	Goal            ExportGoal         `json:"goal"`
+	DailyMinutes    int                `json:"daily_minutes"`
+}
+
+// ExportOverrides are the gap overrides of an exported profile.
+type ExportOverrides struct {
+	Add    []ExportSkillLevel `json:"add"`
+	Remove []int              `json:"remove"`
+}
+
+// ExportCompletion is the recorded status of one step key.
+type ExportCompletion struct {
+	Key    string      `json:"key"`
+	Status path.Status `json:"status"`
+	At     time.Time   `json:"at"`
+}
+
+// ExportStep is one step of an exported path. Progress lives in Completions.
+type ExportStep struct {
+	Key             string        `json:"key"`
+	SkillID         int           `json:"skill_id"`
+	Title           string        `json:"title"`
+	Level           profile.Level `json:"level"`
+	BaseMinutes     int           `json:"base_minutes"`
+	Minutes         int           `json:"minutes"`
+	Mode            path.Mode     `json:"mode"`
+	Reason          string        `json:"reason"`
+	EvidenceSkillID int           `json:"evidence_skill_id"`
+	Resource        string        `json:"resource"`
+	Requires        []string      `json:"requires"`
+	StackSpecific   bool          `json:"stack_specific"`
+}
+
+// ExportPath is the path part of an Export.
+type ExportPath struct {
+	Source        string       `json:"source"`
+	Provider      string       `json:"provider"`
+	CreatedAt     time.Time    `json:"created_at"`
+	PlannedFinish *time.Time   `json:"planned_finish"`
+	Steps         []ExportStep `json:"steps"`
+}
+
+func skillLevels(in []profile.SkillLevel) []ExportSkillLevel {
+	out := make([]ExportSkillLevel, 0, len(in))
+	for _, s := range in {
+		out = append(out, ExportSkillLevel{SkillID: s.SkillID, Level: s.Level})
+	}
+	return out
+}
+
+func requirements(in []ExportSkillLevel) []catalog.Requirement {
+	out := make([]catalog.Requirement, 0, len(in))
+	for _, r := range in {
+		out = append(out, catalog.Requirement{SkillID: r.SkillID, Level: r.Level})
+	}
+	return out
+}
+
+// Export returns the portable form of a profile.
+func (s *Service) Export(ctx context.Context, profileID int64) (Export, error) {
+	p, err := s.Store.Profile(ctx, profileID)
+	if err != nil {
+		return Export{}, fmt.Errorf("loading profile: %w", err)
+	}
+	reqs, err := s.Store.Requirements(ctx, profileID)
+	if err != nil {
+		return Export{}, fmt.Errorf("loading requirements: %w", err)
+	}
+	ov, err := s.Store.Overrides(ctx, profileID)
+	if err != nil {
+		return Export{}, fmt.Errorf("loading overrides: %w", err)
+	}
+	cs, err := s.Store.Completions(ctx, profileID)
+	if err != nil {
+		return Export{}, fmt.Errorf("loading completions: %w", err)
+	}
+	e := Export{
+		FormatVersion: ExportFormatVersion,
+		ExportedAt:    s.now(ctx).UTC(),
+		Profile: ExportProfile{
+			Name: p.Name, YearsExperience: p.YearsExperience, HomeSkillID: p.HomeSkillID,
+			Skills: skillLevels(p.Skills), DailyMinutes: p.DailyMinutes,
+			Goal: ExportGoal{Kind: p.Goal.Kind, Text: p.Goal.Text},
+		},
+		Requirements: make([]ExportSkillLevel, 0, len(reqs)),
+		Overrides:    ExportOverrides{Add: []ExportSkillLevel{}, Remove: append([]int{}, ov.Remove...)},
+		Completions:  make([]ExportCompletion, 0, len(cs)),
+	}
+	for _, r := range reqs {
+		e.Requirements = append(e.Requirements, ExportSkillLevel{SkillID: r.SkillID, Level: r.Level})
+	}
+	for _, r := range ov.Add {
+		e.Overrides.Add = append(e.Overrides.Add, ExportSkillLevel{SkillID: r.SkillID, Level: r.Level})
+	}
+	for _, c := range cs {
+		e.Completions = append(e.Completions, ExportCompletion{Key: c.Key, Status: c.Status, At: c.At})
+	}
+	latest, err := s.Store.LatestPath(ctx, profileID)
+	if errors.Is(err, store.ErrNotFound) {
+		return e, nil
+	}
+	if err != nil {
+		return Export{}, fmt.Errorf("loading path: %w", err)
+	}
+	ep := &ExportPath{Source: latest.Source, Provider: latest.Provider, CreatedAt: latest.CreatedAt,
+		Steps: make([]ExportStep, 0, len(latest.Steps))}
+	if !latest.PlannedFinish.IsZero() {
+		t := latest.PlannedFinish
+		ep.PlannedFinish = &t
+	}
+	for _, st := range latest.Steps {
+		ep.Steps = append(ep.Steps, ExportStep{
+			Key: st.Key, SkillID: st.SkillID, Title: st.Title, Level: st.Level,
+			BaseMinutes: st.BaseMinutes, Minutes: st.Minutes, Mode: st.Mode, Reason: st.Reason,
+			EvidenceSkillID: st.EvidenceSkillID, Resource: st.Resource,
+			Requires: append([]string{}, st.Requires...), StackSpecific: st.StackSpecific,
+		})
+	}
+	e.Path = ep
+	return e, nil
+}
+
+// Import validates e and stores it as a new profile, in one transaction. The
+// path becomes version 1. Validation errors wrap profile.ErrInvalid and leave
+// nothing written. It returns the new profile id.
+func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
+	invalid := func(format string, a ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{profile.ErrInvalid}, a...)...)
+	}
+	if e.FormatVersion != ExportFormatVersion {
+		return 0, invalid("unsupported format_version %d, want %d", e.FormatVersion, ExportFormatVersion)
+	}
+	for what, n := range map[string]int{
+		"skills": len(e.Profile.Skills), "requirements": len(e.Requirements),
+		"override adds": len(e.Overrides.Add), "override removes": len(e.Overrides.Remove),
+		"completions": len(e.Completions),
+	} {
+		if n > maxListLen {
+			return 0, invalid("%d %s, at most %d", n, what, maxListLen)
+		}
+	}
+	if utf8.RuneCountInString(e.Profile.Name) > maxNameLen {
+		return 0, invalid("name longer than %d characters", maxNameLen)
+	}
+	if utf8.RuneCountInString(e.Profile.Goal.Text) > maxTextLen {
+		return 0, invalid("goal text longer than %d characters", maxTextLen)
+	}
+	p := profile.Profile{
+		Name: e.Profile.Name, YearsExperience: e.Profile.YearsExperience, HomeSkillID: e.Profile.HomeSkillID,
+		DailyMinutes: e.Profile.DailyMinutes, Goal: profile.Goal{Kind: e.Profile.Goal.Kind, Text: e.Profile.Goal.Text},
+	}
+	for _, sk := range e.Profile.Skills {
+		p.Skills = append(p.Skills, profile.SkillLevel{SkillID: sk.SkillID, Level: sk.Level})
+	}
+	if err := p.Validate(s.Graph); err != nil {
+		return 0, err
+	}
+	checkSL := func(what string, in []ExportSkillLevel) error {
+		for _, r := range in {
+			if _, ok := s.Graph.Skill(r.SkillID); !ok {
+				return invalid("%s: unknown skill %d", what, r.SkillID)
+			}
+			if !r.Level.Valid() {
+				return invalid("%s: skill %d has invalid level %d", what, r.SkillID, int(r.Level))
+			}
+		}
+		return nil
+	}
+	if err := checkSL("requirement", e.Requirements); err != nil {
+		return 0, err
+	}
+	if err := checkSL("override", e.Overrides.Add); err != nil {
+		return 0, err
+	}
+	for _, id := range e.Overrides.Remove {
+		if _, ok := s.Graph.Skill(id); !ok {
+			return 0, invalid("override: unknown skill %d", id)
+		}
+	}
+	pathKeys := map[string]bool{}
+	if e.Path != nil {
+		for _, st := range e.Path.Steps {
+			pathKeys[st.Key] = true
+		}
+	}
+	cs := make([]path.Completion, 0, len(e.Completions))
+	for _, c := range e.Completions {
+		if utf8.RuneCountInString(c.Key) > maxNameLen {
+			return 0, invalid("completion key longer than %d characters", maxNameLen)
+		}
+		if c.Key != "" && !pathKeys[c.Key] && !s.knownKey(c.Key) {
+			return 0, invalid("completion has unknown key %q", c.Key)
+		}
+		if c.Key == "" || (c.Status != path.Done && c.Status != path.Skipped) {
+			return 0, invalid("completion %q has status %q", c.Key, c.Status)
+		}
+		cs = append(cs, path.Completion{Key: c.Key, Status: c.Status, At: c.At})
+	}
+	var np *path.Path
+	if e.Path != nil {
+		var err error
+		if np, err = s.importPath(*e.Path); err != nil {
+			return 0, err
+		}
+	}
+	ov := gap.Overrides{Add: requirements(e.Overrides.Add), Remove: append([]int(nil), e.Overrides.Remove...)}
+	id, err := s.Store.ImportProfile(ctx, &p, requirements(e.Requirements), ov, cs, np)
+	if err != nil {
+		return 0, fmt.Errorf("importing profile: %w", err)
+	}
+	return id, nil
+}
+
+// importPath validates the exported path and converts it to a domain path.
+func (s *Service) importPath(ep ExportPath) (*path.Path, error) {
+	invalid := func(format string, a ...any) error {
+		return fmt.Errorf("%w: path: "+format, append([]any{profile.ErrInvalid}, a...)...)
+	}
+	if len(ep.Steps) > maxExportSteps {
+		return nil, invalid("%d steps, at most %d", len(ep.Steps), maxExportSteps)
+	}
+	for what, v := range map[string]string{"source": ep.Source, "provider": ep.Provider} {
+		if utf8.RuneCountInString(v) > maxNameLen {
+			return nil, invalid("%s longer than %d characters", what, maxNameLen)
+		}
+	}
+	keys := make(map[string]bool, len(ep.Steps))
+	for _, st := range ep.Steps {
+		if st.Key == "" {
+			return nil, invalid("step without a key")
+		}
+		if utf8.RuneCountInString(st.Key) > maxNameLen {
+			return nil, invalid("step key longer than %d characters", maxNameLen)
+		}
+		if keys[st.Key] {
+			return nil, invalid("duplicate step key %q", st.Key)
+		}
+		keys[st.Key] = true
+	}
+	np := &path.Path{Source: ep.Source, Provider: ep.Provider, CreatedAt: ep.CreatedAt}
+	if ep.PlannedFinish != nil {
+		np.PlannedFinish = *ep.PlannedFinish
+	}
+	for _, st := range ep.Steps {
+		if _, ok := s.Graph.Skill(st.SkillID); !ok {
+			return nil, invalid("step %q has unknown skill %d", st.Key, st.SkillID)
+		}
+		if st.EvidenceSkillID != 0 {
+			if _, ok := s.Graph.Skill(st.EvidenceSkillID); !ok {
+				return nil, invalid("step %q has unknown evidence skill %d", st.Key, st.EvidenceSkillID)
+			}
+		}
+		if !st.Level.Valid() {
+			return nil, invalid("step %q has invalid level %d", st.Key, int(st.Level))
+		}
+		switch st.Mode {
+		case path.Full, path.Shorten, path.Skip:
+		default:
+			return nil, invalid("step %q has unknown mode %q", st.Key, st.Mode)
+		}
+		if st.BaseMinutes < 0 || st.Minutes < 0 || st.BaseMinutes > maxStepMinutes || st.Minutes > maxStepMinutes {
+			return nil, invalid("step %q has minutes outside 0..%d", st.Key, maxStepMinutes)
+		}
+		if utf8.RuneCountInString(st.Title) > maxNameLen {
+			return nil, invalid("step %q title longer than %d characters", st.Key, maxNameLen)
+		}
+		if utf8.RuneCountInString(st.Reason) > maxTextLen || utf8.RuneCountInString(st.Resource) > maxTextLen {
+			return nil, invalid("step %q has text longer than %d characters", st.Key, maxTextLen)
+		}
+		if len(st.Requires) > maxRequires {
+			return nil, invalid("step %q has %d prerequisites, at most %d", st.Key, len(st.Requires), maxRequires)
+		}
+		for _, r := range st.Requires {
+			if r == st.Key {
+				return nil, invalid("step %q requires itself", st.Key)
+			}
+			if !keys[r] && !s.knownKey(r) {
+				return nil, invalid("step %q requires unknown step %q", st.Key, r)
+			}
+		}
+		resource := ""
+		if top, ok := s.Catalog.Topic(st.Key); ok {
+			resource = top.Resource
+		} else {
+			resource = safeResource(st.Resource)
+		}
+		step := path.Step{
+			Key: st.Key, SkillID: st.SkillID, Title: st.Title, Level: st.Level,
+			BaseMinutes: st.BaseMinutes, Minutes: st.Minutes, Mode: st.Mode, Reason: st.Reason,
+			EvidenceSkillID: st.EvidenceSkillID, Resource: resource, StackSpecific: st.StackSpecific,
+			Status: path.Todo,
+		}
+		if len(st.Requires) > 0 {
+			step.Requires = append([]string(nil), st.Requires...)
+		}
+		np.Steps = append(np.Steps, step)
+	}
+	if key, ok := requiresCycle(np.Steps); ok {
+		return nil, invalid("step %q is part of a prerequisite cycle", key)
+	}
+	return np, nil
+}
+
+// requiresCycle reports a step key that sits on a dependency cycle, looking
+// only at prerequisites that are keys of the given steps (Kahn's algorithm).
+func requiresCycle(steps []path.Step) (string, bool) {
+	in := make(map[string]int, len(steps))
+	dependents := make(map[string][]string, len(steps))
+	for _, st := range steps {
+		in[st.Key] += 0
+	}
+	for _, st := range steps {
+		for _, r := range st.Requires {
+			if _, ok := in[r]; ok {
+				in[st.Key]++
+				dependents[r] = append(dependents[r], st.Key)
+			}
+		}
+	}
+	var queue []string
+	for _, st := range steps {
+		if in[st.Key] == 0 {
+			queue = append(queue, st.Key)
+		}
+	}
+	for len(queue) > 0 {
+		k := queue[0]
+		queue = queue[1:]
+		in[k] = -1
+		for _, d := range dependents[k] {
+			if in[d]--; in[d] == 0 {
+				queue = append(queue, d)
+			}
+		}
+	}
+	for _, st := range steps {
+		if in[st.Key] > 0 {
+			return st.Key, true
+		}
+	}
+	return "", false
+}
+
+// knownKey reports whether key names a step that can exist outside the
+// imported path: a curriculum topic, or a generic or AI-generated step. Built
+// paths keep such prerequisites even when the path does not contain them.
+func (s *Service) knownKey(key string) bool {
+	if _, ok := s.Catalog.Topic(key); ok {
+		return true
+	}
+	return generatedKey(key)
+}
+
+// generatedKey reports whether key has the shape of a generic step key
+// (skill-<id>-l<level>) or an AI-generated one: gen-<id>-<n> (old format) or
+// gen-<id>-<8 lowercase hex> (new format).
+func generatedKey(key string) bool {
+	digits := func(s string) bool {
+		return s != "" && len(s) <= 9 && strings.Trim(s, "0123456789") == ""
+	}
+	if rest, ok := strings.CutPrefix(key, "gen-"); ok {
+		a, b, ok := strings.Cut(rest, "-")
+		return ok && digits(a) && (digits(b) || lowerHex8(b))
+	}
+	if rest, ok := strings.CutPrefix(key, "skill-"); ok {
+		a, b, ok := strings.Cut(rest, "-l")
+		return ok && digits(a) && digits(b)
+	}
+	return false
+}
+
+func lowerHex8(s string) bool {
+	return len(s) == 8 && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// safeResource keeps a resource only when it is a plain https URL: no user
+// info, no whitespace. Anything else is cleared.
+func safeResource(r string) string {
+	if r == "" || strings.IndexFunc(r, unicode.IsSpace) >= 0 {
+		return ""
+	}
+	u, err := url.Parse(r)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return r
+}
+
+// DeleteProfile removes a profile with its skills, requirements, overrides,
+// paths and completions. An unknown id wraps store.ErrNotFound.
+func (s *Service) DeleteProfile(ctx context.Context, profileID int64) error {
+	if err := s.Store.DeleteProfile(ctx, profileID); err != nil {
+		return fmt.Errorf("deleting profile: %w", err)
+	}
+	return nil
+}

@@ -19,16 +19,20 @@ type ClaudeCLI struct {
 }
 
 // Name implements Completer.
-func (c *ClaudeCLI) Name() string { return "claude" }
+func (c *ClaudeCLI) Name() string { return "claude-cli" }
 
 type claudeEnvelope struct {
 	IsError          bool            `json:"is_error"`
 	Result           string          `json:"result"`
 	StructuredOutput json.RawMessage `json:"structured_output"`
+	Usage            struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+	} `json:"usage"`
 }
 
 // Complete implements Completer.
-func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (json.RawMessage, error) {
+func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Completion, error) {
 	path, model := c.Path, c.Model
 	if path == "" {
 		path = "claude"
@@ -51,24 +55,25 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (json.RawMessage,
 		// "Not logged in"); prefer that over the bare exit status.
 		var env claudeEnvelope
 		if json.Unmarshal(out, &env) == nil && env.IsError && strings.TrimSpace(env.Result) != "" {
-			return nil, fmt.Errorf("claude: %s: %w: %w", excerpt(env.Result, "error"), ErrUnavailable, ErrPermanent)
+			return Completion{}, fmt.Errorf("claude: %s: %w: %w", excerpt(env.Result, "error"), ErrUnavailable, ErrPermanent)
 		}
-		return nil, err
+		return Completion{}, err
 	}
 	var env claudeEnvelope
 	if err := json.Unmarshal(out, &env); err != nil {
-		return nil, fmt.Errorf("claude: unreadable envelope: %w", ErrInvalidOutput)
+		return Completion{}, fmt.Errorf("claude: unreadable envelope: %w", ErrInvalidOutput)
 	}
 	if env.IsError {
 		// The CLI ran and reported why it failed (not logged in, bad model):
 		// asking again gives the same answer.
-		return nil, fmt.Errorf("claude: %s: %w: %w", excerpt(env.Result, "error"), ErrUnavailable, ErrPermanent)
+		return Completion{}, fmt.Errorf("claude: %s: %w: %w", excerpt(env.Result, "error"), ErrUnavailable, ErrPermanent)
 	}
+	usage := Usage{InputTokens: env.Usage.InputTokens, OutputTokens: env.Usage.OutputTokens}
 	if len(env.StructuredOutput) > 0 && string(env.StructuredOutput) != "null" {
-		return env.StructuredOutput, nil
+		return Completion{Output: env.StructuredOutput, Usage: usage}, nil
 	}
 	if json.Valid([]byte(env.Result)) {
-		return json.RawMessage(env.Result), nil
+		return Completion{Output: json.RawMessage(env.Result), Usage: usage}, nil
 	}
-	return nil, fmt.Errorf("claude: result is not JSON: %w", ErrInvalidOutput)
+	return Completion{}, fmt.Errorf("claude: result is not JSON: %w", ErrInvalidOutput)
 }

@@ -1,0 +1,23 @@
+services:
+  stackbridge:
+    # Builds the image from this checkout. To use a published image instead,
+    # replace `build: .` with `image: ghcr.io/<owner>/stackbridge:latest`.
+    build: .
+    # The container listens on all interfaces, but the port is published on
+    # the host loopback only. For other machines, put an HTTPS reverse proxy in
+    # front and set STACKBRIDGE_COOKIE_SECURE=1 (see README, Security).
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - stackbridge-data:/data
+    env_file:
+      - .env
+    environment:
+      # Required: compose refuses to start without a password. Set it in .env.
+      STACKBRIDGE_PASSWORD: ${STACKBRIDGE_PASSWORD:?set STACKBRIDGE_PASSWORD in .env}
+    restart: unless-stopped
+    # Longer than the server's 10 s shutdown grace, so in-flight AI calls can finish.
+    stop_grace_period: 20s
+
+volumes:
+  stackbridge-data:
