@@ -517,15 +517,22 @@ func (s *Service) SetStepStatus(ctx context.Context, id int64, key string, st pa
 	if err := s.Store.SetCompletion(ctx, id, c); err != nil {
 		return fmt.Errorf("setting step status: %w", err)
 	}
-	switch {
-	case st == path.Todo:
-		if err := s.Store.ClearProgress(ctx, id, key); err != nil {
-			return fmt.Errorf("clearing progress: %w", err)
-		}
+	if step.Status == st {
+		return nil
+	}
+	// Leaving Done takes its minutes out of the study log, so a step that is
+	// undone or skipped afterwards no longer counts as studied.
+	if step.Status == path.Done {
 		if err := s.Store.DeleteStudyDone(ctx, id, key); err != nil {
 			return fmt.Errorf("clearing study log: %w", err)
 		}
-	case step.Status != st:
+	}
+	switch st {
+	case path.Todo:
+		if err := s.Store.ClearProgress(ctx, id, key); err != nil {
+			return fmt.Errorf("clearing progress: %w", err)
+		}
+	case path.Done, path.Skipped:
 		e := path.StudyEntry{Key: key, Kind: path.StudySkip, At: now}
 		if st == path.Done {
 			e.Kind, e.Minutes = path.StudyDone, max(0, step.Minutes-step.DoneMinutes)

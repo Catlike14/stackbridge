@@ -992,6 +992,33 @@ func TestUndoClearsProgress(t *testing.T) {
 	}
 }
 
+func TestStatusChangesKeepStudyLogConsistent(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id, st := seedPathStep(t, s)
+	if _, err := s.CompletePart(ctx, id, st.Key, 10); err != nil {
+		t.Fatal(err)
+	}
+	// Todo on a step that is already to do keeps its progress.
+	if err := s.SetStepStatus(ctx, id, st.Key, path.Todo); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.step(ctx, id, st.Key); got.DoneMinutes != 10 {
+		t.Fatalf("progress after todo→todo = %d, want 10", got.DoneMinutes)
+	}
+	for _, to := range []path.Status{path.Done, path.Skipped, path.Done, path.Done} {
+		if err := s.SetStepStatus(ctx, id, st.Key, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// done → skipped removes the done entry; done again logs exactly one; a
+	// repeated done logs nothing.
+	want := []path.StudyKind{path.StudyPart, path.StudySkip, path.StudyDone}
+	if got := kinds(t, s, id); !slices.Equal(got, want) {
+		t.Errorf("log kinds = %v, want %v", got, want)
+	}
+}
+
 func TestDashboardPlanUsesProgress(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(t)
