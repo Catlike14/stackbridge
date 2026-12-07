@@ -1,6 +1,9 @@
 package path
 
-import "slices"
+import (
+	"slices"
+	"sort"
+)
 
 // Apply returns a copy of steps with the adjustments applied. Unknown keys are ignored.
 func Apply(steps []Step, adj []Adjustment) []Step {
@@ -69,39 +72,72 @@ func Totals(steps []Step) (remaining, planned, saved int) {
 	return remaining, planned, saved
 }
 
-// Compare diffs two paths by step key. A key is moved when its index among
-// the keys common to both paths differs.
+// Compare diffs two paths by step key. Among the keys common to both paths,
+// those on a longest increasing subsequence of their old positions (read in
+// new order) stayed in place; every other common key is reported as moved, so
+// moving one step is one move. Moved lists keys in new-path order; when
+// several subsequences are equally long, the one ending earliest in the new
+// path is kept.
 func Compare(old, updated []Step) Diff {
-	oldSet := make(map[string]bool, len(old))
-	for _, s := range old {
-		oldSet[s.Key] = true
-	}
+	oldPos := make(map[string]int, len(old))
 	newSet := make(map[string]bool, len(updated))
 	for _, s := range updated {
 		newSet[s.Key] = true
 	}
 	var d Diff
-	oldCommon := map[string]int{}
+	n := 0
 	for _, s := range old {
 		if newSet[s.Key] {
-			oldCommon[s.Key] = len(oldCommon)
+			oldPos[s.Key] = n
+			n++
 		} else {
 			d.Removed = append(d.Removed, s.Key)
 		}
 	}
-	n := 0
+	var common []string // keys in new order
 	for _, s := range updated {
-		if !oldSet[s.Key] {
+		if _, ok := oldPos[s.Key]; ok {
+			common = append(common, s.Key)
+		} else {
 			d.Added = append(d.Added, s.Key)
-			continue
 		}
-		if oldCommon[s.Key] != n {
-			d.Moved = append(d.Moved, s.Key)
-		}
-		n++
 	}
-	d.Kept = n
+	d.Kept = len(common)
+	stayed := longestIncreasing(common, oldPos)
+	for _, k := range common {
+		if !stayed[k] {
+			d.Moved = append(d.Moved, k)
+		}
+	}
 	return d
+}
+
+// longestIncreasing returns the set of keys on a longest subsequence of keys
+// whose pos values increase.
+func longestIncreasing(keys []string, pos map[string]int) map[string]bool {
+	tails := []int{} // tails[l] = index in keys ending the best subsequence of length l+1
+	prev := make([]int, len(keys))
+	for i, k := range keys {
+		l := sort.Search(len(tails), func(l int) bool { return pos[keys[tails[l]]] >= pos[k] })
+		if l > 0 {
+			prev[i] = tails[l-1]
+		} else {
+			prev[i] = -1
+		}
+		if l == len(tails) {
+			tails = append(tails, i)
+		} else {
+			tails[l] = i
+		}
+	}
+	in := make(map[string]bool, len(tails))
+	if len(tails) == 0 {
+		return in
+	}
+	for i := tails[len(tails)-1]; i >= 0; i = prev[i] {
+		in[keys[i]] = true
+	}
+	return in
 }
 
 // Reorder returns steps with the done and skipped ones first, in their current

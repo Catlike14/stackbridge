@@ -72,15 +72,34 @@ func TestCompare(t *testing.T) {
 		}
 		return s
 	}
-	d := path.Compare(mk("a", "b", "c", "d"), mk("a", "c", "b", "e"))
-	if !reflect.DeepEqual(d.Added, []string{"e"}) || !reflect.DeepEqual(d.Removed, []string{"d"}) {
-		t.Errorf("added/removed = %v %v", d.Added, d.Removed)
+	tests := []struct {
+		name         string
+		old, updated []string
+		want         path.Diff
+	}{
+		{"swap with add and remove", []string{"a", "b", "c", "d"}, []string{"a", "c", "b", "e"},
+			path.Diff{Added: []string{"e"}, Removed: []string{"d"}, Moved: []string{"c"}, Kept: 3}},
+		{"one step moved to the front", []string{"a", "b", "c", "d", "e"}, []string{"e", "a", "b", "c", "d"},
+			path.Diff{Moved: []string{"e"}, Kept: 5}},
+		{"one step moved to the back", []string{"a", "b", "c", "d"}, []string{"b", "c", "d", "a"},
+			path.Diff{Moved: []string{"a"}, Kept: 4}},
+		{"insert shifts nothing", []string{"a", "b"}, []string{"a", "x", "b"},
+			path.Diff{Added: []string{"x"}, Kept: 2}},
+		{"removal shifts nothing", []string{"a", "x", "b"}, []string{"a", "b"},
+			path.Diff{Removed: []string{"x"}, Kept: 2}},
+		{"identical", []string{"a", "b"}, []string{"a", "b"}, path.Diff{Kept: 2}},
+		{"reversed", []string{"a", "b", "c"}, []string{"c", "b", "a"},
+			path.Diff{Moved: []string{"c", "b"}, Kept: 3}},
+		{"no common keys", []string{"a"}, []string{"b"},
+			path.Diff{Added: []string{"b"}, Removed: []string{"a"}}},
 	}
-	if !reflect.DeepEqual(d.Moved, []string{"c", "b"}) && !reflect.DeepEqual(d.Moved, []string{"b", "c"}) {
-		t.Errorf("moved = %v", d.Moved)
-	}
-	if d.Kept != 3 {
-		t.Errorf("kept = %d", d.Kept)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := path.Compare(mk(tc.old...), mk(tc.updated...))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Compare = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 
