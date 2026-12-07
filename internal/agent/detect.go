@@ -24,40 +24,6 @@ const (
 // commandFunc builds an exec.Cmd; tests replace it with a helper process.
 type commandFunc func(ctx context.Context, name string, args ...string) *exec.Cmd
 
-// Detect returns the CLI providers named in spec (STACKBRIDGE_PROVIDERS), in
-// order, skipping unknown names and binaries not found on PATH. An empty spec
-// means "claude,codex"; "none" disables all providers.
-func Detect(spec string) []Completer {
-	spec = strings.ToLower(strings.TrimSpace(spec))
-	if spec == "" {
-		spec = "claude,codex"
-	}
-	var out []Completer
-	seen := map[string]bool{}
-	for _, name := range strings.Split(spec, ",") {
-		name = strings.TrimSpace(name)
-		if seen[name] {
-			continue
-		}
-		switch name {
-		case "claude", "codex":
-		default:
-			continue
-		}
-		path, err := exec.LookPath(name)
-		if err != nil {
-			continue
-		}
-		seen[name] = true
-		if name == "claude" {
-			out = append(out, &ClaudeCLI{Path: path})
-		} else {
-			out = append(out, &CodexCLI{Path: path})
-		}
-	}
-	return out
-}
-
 // runCLI runs the command with stdin and returns stdout, mapping failures to
 // the agent sentinels. Messages never include paths or environment. When the
 // command exits non-zero, the stdout collected so far is returned with the

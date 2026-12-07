@@ -1,5 +1,5 @@
 {{define "agent_log"}}<div id="agentlog" hx-target="#agentlog" hx-swap="outerHTML">
-<section class="card">
+{{if .Faults}}<section class="card">
   <h2>Fault injection</h2>
   <p class="muted">Force every AI call to fail so you can watch the rule-based fallback take over. Current mode: <strong>{{if .Mode}}{{.Mode}}{{else}}none{{end}}</strong>.</p>
   <form hx-post="/agent/fault" action="/agent/fault" method="post" class="inline">
@@ -9,7 +9,7 @@
     <label class="radio"><input type="radio" name="mode" value="garbage" {{if eq (printf "%s" .Mode) "garbage"}}checked{{end}}> garbage</label>
     <button class="btn primary" type="submit">Apply</button>
   </form>
-</section>
+</section>{{end}}
 <section class="card">
   <h2>Recent runs</h2>
   {{if .Runs}}

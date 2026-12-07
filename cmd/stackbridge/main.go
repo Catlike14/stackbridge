@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime/debug"
 	"syscall"
@@ -26,11 +27,9 @@ import (
 )
 
 const (
-	attemptTimeout  = 25 * time.Second
-	agentDeadline   = 45 * time.Second
 	shutdownTimeout = 5 * time.Second
-	// writeTimeout must exceed agentDeadline so slow AI calls can answer.
-	writeTimeout = 90 * time.Second
+	// writeTimeout must exceed the AI deadline so slow AI calls can answer.
+	writeTimeout = 120 * time.Second
 )
 
 func main() {
@@ -59,20 +58,6 @@ func parseFault(s string) (agent.FaultMode, error) {
 		return m, nil
 	}
 	return "", fmt.Errorf("unknown STACKBRIDGE_LLM_FAULT %q (want error, timeout or garbage)", s)
-}
-
-// detectProviders returns the installed CLI providers with models applied.
-func detectProviders(spec, claudeModel, codexModel string) []agent.Completer {
-	ps := agent.Detect(spec)
-	for _, p := range ps {
-		switch c := p.(type) {
-		case *agent.ClaudeCLI:
-			c.Model = claudeModel
-		case *agent.CodexCLI:
-			c.Model = codexModel
-		}
-	}
-	return ps
 }
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -128,26 +113,6 @@ func parseFlags(fs *flag.FlagSet, args []string, usage string, stdout io.Writer)
 		return false, err
 	}
 	return false, nil
-}
-
-// serveOptions are the flags of the serve command.
-type serveOptions struct {
-	addr, dbPath   string
-	seed, seedOnly bool
-}
-
-// parseServeFlags reads the serve flags; it is the single place that defines them.
-func parseServeFlags(args []string, getenv getenvFunc, stdout io.Writer) (opts serveOptions, help bool, err error) {
-	fs := newFlagSet("stackbridge serve")
-	fs.StringVar(&opts.addr, "addr", envOr(getenv, "STACKBRIDGE_ADDR", ":8080"), "listen address")
-	fs.StringVar(&opts.dbPath, "db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
-	fs.BoolVar(&opts.seed, "seed", false, "create the demo profile if missing")
-	fs.BoolVar(&opts.seedOnly, "seed-only", false, "seed the demo profile and exit")
-	help, err = parseFlags(fs, args, "stackbridge [serve] [flags]", stdout)
-	if err == nil && !help && fs.NArg() > 0 {
-		err = fmt.Errorf("unknown command or argument %q", fs.Arg(0))
-	}
-	return opts, help, err
 }
 
 // backup copies the database to a new file.
@@ -227,13 +192,17 @@ func dialAddr(addr string) string {
 }
 
 func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
-	opts, help, err := parseServeFlags(args, getenv, stdout)
-	if err != nil || help {
+	cfg, err := loadConfig(args, getenv)
+	if errors.Is(err, flag.ErrHelp) {
+		printServeUsage(stdout, getenv)
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(stdout, nil))
+	log := newLogger(stdout, cfg)
 
-	fault, err := parseFault(getenv("STACKBRIDGE_LLM_FAULT"))
+	fault, err := parseFault(cfg.LLMFault)
 	if err != nil {
 		return err
 	}
@@ -245,7 +214,7 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	if err != nil {
 		return fmt.Errorf("loading catalog: %w", err)
 	}
-	st, err := store.Open(ctx, opts.dbPath)
+	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
 	}
@@ -254,48 +223,71 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	faults := &agent.FaultSwitch{}
 	faults.Set(fault)
 	adv := &advisor.Advisor{Graph: graph, Catalog: cat, Recorder: st, Logger: log}
-	providers := detectProviders(getenv("STACKBRIDGE_PROVIDERS"),
-		envOr(getenv, "STACKBRIDGE_MODEL_CLAUDE", "haiku"), getenv("STACKBRIDGE_MODEL_CODEX"))
+	providers, warnings := agent.Providers(agent.ProviderConfig{
+		Spec:            cfg.Providers,
+		AnthropicModel:  cfg.AnthropicModel,
+		AnthropicEffort: cfg.AnthropicEffort,
+		OpenAIBaseURL:   cfg.OpenAIBaseURL,
+		OpenAIModel:     cfg.OpenAIModel,
+		OpenAIKey:       cfg.OpenAIKey,
+		ClaudeCLIModel:  cfg.ClaudeModel,
+		CodexCLIModel:   cfg.CodexModel,
+		Getenv:          getenv,
+		LookPath:        exec.LookPath,
+	})
+	for _, w := range warnings {
+		log.Warn(w)
+	}
+	var infos []agent.ProviderInfo
 	if len(providers) == 0 {
-		log.Warn("no LLM provider found; AI features will use rule-based fallbacks")
+		log.Warn("no LLM provider configured; AI features will use rule-based fallbacks")
 	} else {
 		names := make([]string, len(providers))
 		for i, p := range providers {
 			names[i] = p.Name()
+			infos = append(infos, agent.Describe(p))
 		}
-		log.Info("LLM providers detected", "providers", names)
+		log.Info("LLM providers configured", "providers", names)
 		adv.Chain = &agent.Chain{
 			Providers:      providers,
-			AttemptTimeout: attemptTimeout,
-			Deadline:       agentDeadline,
+			AttemptTimeout: cfg.AttemptTimeout,
+			Deadline:       cfg.Deadline,
+			MaxConcurrent:  cfg.MaxConcurrent,
 			Recorder:       st,
 			Faults:         faults,
 			Logger:         log,
 		}
 	}
-	demo := getenv("STACKBRIDGE_DEMO") == "1"
-	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: demo, Log: log}
+	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: cfg.Demo, Log: log}
 
-	if opts.seed || opts.seedOnly {
+	if cfg.Seed || cfg.SeedOnly {
 		id, err := svc.Seed(ctx)
 		if err != nil {
 			return fmt.Errorf("seeding: %w", err)
 		}
 		log.Info("demo profile ready", "id", id)
-		if opts.seedOnly {
+		if cfg.SeedOnly {
 			return nil
 		}
 	}
 
 	srv := &http.Server{
-		Addr:              opts.addr,
-		Handler:           web.NewServer(svc, faults, demo, log),
+		Addr: cfg.Addr,
+		Handler: web.NewServer(svc, web.Options{
+			Faults:         faults,
+			FaultInjection: cfg.FaultInjection,
+			Demo:           cfg.Demo,
+			Log:            log,
+			Providers:      infos,
+			AttemptTimeout: cfg.AttemptTimeout,
+			Deadline:       cfg.Deadline,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      writeTimeout,
 	}
 	errc := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", opts.addr)
+		log.Info("listening", "addr", cfg.Addr)
 		errc <- srv.ListenAndServe()
 	}()
 	select {
@@ -310,4 +302,17 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil
+}
+
+// newLogger builds the logger chosen by cfg.
+func newLogger(w io.Writer, cfg config) *slog.Logger {
+	level := slog.LevelInfo
+	if cfg.LogLevel == "debug" {
+		level = slog.LevelDebug
+	}
+	opts := &slog.HandlerOptions{Level: level}
+	if cfg.LogFormat == "json" {
+		return slog.New(slog.NewJSONHandler(w, opts))
+	}
+	return slog.New(slog.NewTextHandler(w, opts))
 }

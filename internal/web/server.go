@@ -17,21 +17,40 @@ const maxBody = 1 << 20
 
 // server holds the dependencies shared by all handlers.
 type server struct {
-	svc    *app.Service
-	faults *agent.FaultSwitch
-	demo   bool
-	log    *slog.Logger
-	tpl    *renderer
+	svc  *app.Service
+	opts Options
+	log  *slog.Logger
+	tpl  *renderer
+}
+
+// Options configure the server.
+type Options struct {
+	// Faults is the active fault mode switch shared with the agent chain.
+	Faults *agent.FaultSwitch
+	// FaultInjection enables the fault form and route; Demo implies it.
+	FaultInjection bool
+	// Demo shows the demo banner and enables the simulated clock routes.
+	Demo bool
+	// Log receives request and error logs; nil means slog.Default().
+	Log *slog.Logger
+	// Providers describes the chain, in order, for the settings page.
+	Providers []agent.ProviderInfo
+	// AttemptTimeout and Deadline are the AI limits shown on the settings page.
+	AttemptTimeout, Deadline time.Duration
 }
 
 // NewServer returns the HTTP handler serving the pages, the JSON API and the
 // static files. It panics only if the embedded templates are broken.
-func NewServer(svc *app.Service, faults *agent.FaultSwitch, demo bool, log *slog.Logger) http.Handler {
+func NewServer(svc *app.Service, opts Options) http.Handler {
+	log := opts.Log
+	if log == nil {
+		log = slog.Default()
+	}
 	tpl, err := newRenderer(svc)
 	if err != nil {
 		panic(fmt.Sprintf("web: parsing templates: %v", err))
 	}
-	s := &server{svc: svc, faults: faults, demo: demo, log: log, tpl: tpl}
+	s := &server{svc: svc, opts: opts, log: log, tpl: tpl}
 	return logMiddleware(log, recoverMiddleware(log, s.routes()))
 }
 
@@ -49,12 +68,20 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
 	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)
 	mux.HandleFunc("GET /profiles/{id}/steps/{key}/coach", s.coachPage)
-	if s.demo {
+	if s.opts.Demo {
 		mux.HandleFunc("POST /demo/advance", s.demoAdvance)
 		mux.HandleFunc("POST /demo/reset", s.demoReset)
 	}
 	mux.HandleFunc("GET /agent", s.agentPage)
-	mux.HandleFunc("POST /agent/fault", s.faultPage)
+	if s.faultsEnabled() {
+		mux.HandleFunc("POST /agent/fault", s.faultPage)
+	} else {
+		mux.HandleFunc("POST /agent/fault", http.NotFound)
+	}
+	mux.HandleFunc("GET /settings", s.settingsPage)
+	mux.HandleFunc("POST /settings/test", s.settingsTest)
+	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /api/v1/providers", s.apiProviders)
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))
 
 	mux.HandleFunc("GET /api/v1/profiles", s.apiListProfiles)

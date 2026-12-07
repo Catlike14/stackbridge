@@ -19,7 +19,7 @@ type CodexCLI struct {
 }
 
 // Name implements Completer.
-func (c *CodexCLI) Name() string { return "codex" }
+func (c *CodexCLI) Name() string { return "codex-cli" }
 
 // Complete implements Completer.
 func (c *CodexCLI) Complete(ctx context.Context, req Request) (Completion, error) {

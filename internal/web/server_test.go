@@ -66,6 +66,12 @@ type fixture struct {
 
 func newFixture(t *testing.T, demo bool) *fixture {
 	t.Helper()
+	return newFixtureOpts(t, demo, true)
+}
+
+// newFixtureOpts builds a fixture; faultInjection enables the fault routes.
+func newFixtureOpts(t *testing.T, demo, faultInjection bool) *fixture {
+	t.Helper()
 	ctx := context.Background()
 	g, err := skillgraph.Default()
 	if err != nil {
@@ -94,7 +100,12 @@ func newFixture(t *testing.T, demo bool) *fixture {
 	}
 	faults := &agent.FaultSwitch{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &fixture{h: NewServer(svc, faults, demo, log), svc: svc, faults: faults, ai: ai}
+	opts := Options{
+		Faults: faults, FaultInjection: faultInjection, Demo: demo, Log: log,
+		Providers:      []agent.ProviderInfo{agent.Describe(&agent.ClaudeCLI{}), {Name: "openai", Kind: "api", Model: "gpt-x"}},
+		AttemptTimeout: 30 * time.Second, Deadline: time.Minute,
+	}
+	return &fixture{h: NewServer(svc, opts), svc: svc, faults: faults, ai: ai}
 }
 
 func (f *fixture) do(method, target, body string, hdr map[string]string) *httptest.ResponseRecorder {

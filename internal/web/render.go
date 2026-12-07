@@ -31,6 +31,7 @@ var pageFiles = map[string]string{
 	"profiles":  "profiles.html",
 	"dashboard": "dashboard.html",
 	"agent":     "agent.html",
+	"settings":  "settings.html",
 	"error":     "error.html",
 }
 
@@ -59,7 +60,7 @@ func newRenderer(svc *app.Service) (*renderer, error) {
 		"pathEscape": url.PathEscape,
 		"saved":      func(st path.Step) int { return st.BaseMinutes - st.Minutes },
 	}
-	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "today.html", "debate.html", "coach.html", "agent_log.html", "notice.html"}
+	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "today.html", "debate.html", "coach.html", "agent_log.html", "notice.html", "test_result.html"}
 	base := template.New("").Funcs(funcs)
 	for _, f := range partialFiles {
 		if _, err := base.ParseFS(templateFS, "templates/"+f); err != nil {

@@ -19,7 +19,7 @@ type ClaudeCLI struct {
 }
 
 // Name implements Completer.
-func (c *ClaudeCLI) Name() string { return "claude" }
+func (c *ClaudeCLI) Name() string { return "claude-cli" }
 
 type claudeEnvelope struct {
 	IsError          bool            `json:"is_error"`

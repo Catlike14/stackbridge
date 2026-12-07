@@ -186,38 +186,8 @@ func TestCodexReadsOutputFile(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	if (&ClaudeCLI{}).Name() != "claude" || (&CodexCLI{}).Name() != "codex" {
+	if (&ClaudeCLI{}).Name() != "claude-cli" || (&CodexCLI{}).Name() != "codex-cli" {
 		t.Fatal("names")
-	}
-}
-
-func TestDetectNone(t *testing.T) {
-	if got := Detect("none"); got != nil {
-		t.Fatalf("got %v", got)
-	}
-	if got := Detect("bogus, ,"); len(got) != 0 {
-		t.Fatalf("got %v", got)
-	}
-}
-
-func TestDetectFindsBinaries(t *testing.T) {
-	dir := t.TempDir()
-	for _, n := range []string{"claude", "codex"} {
-		if err := os.WriteFile(dir+"/"+n, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", dir)
-	got := Detect(" Codex , claude,unknown")
-	if len(got) != 2 || got[0].Name() != "codex" || got[1].Name() != "claude" {
-		t.Fatalf("got %v", got)
-	}
-	if got := Detect(""); len(got) != 2 || got[0].Name() != "claude" {
-		t.Fatalf("default got %v", got)
-	}
-	t.Setenv("PATH", t.TempDir())
-	if got := Detect(""); len(got) != 0 {
-		t.Fatalf("missing got %v", got)
 	}
 }
 
