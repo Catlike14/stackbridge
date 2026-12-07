@@ -278,7 +278,12 @@ func (s *server) apiFail(w http.ResponseWriter, r *http.Request, err error) {
 
 // decode reads a strict JSON body of at most maxBody bytes.
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	return decodeJSON(http.MaxBytesReader(w, r.Body, maxBody), v)
+}
+
+// decodeJSON reads one strict JSON document from rd.
+func decodeJSON(rd io.Reader, v any) error {
+	dec := json.NewDecoder(rd)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		var tooBig *http.MaxBytesError

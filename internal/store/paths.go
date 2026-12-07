@@ -22,6 +22,18 @@ func (s *Store) SavePath(ctx context.Context, p *path.Path, baseVersion int) err
 	}
 	defer tx.Rollback()
 
+	if err := insertPath(ctx, tx, p, baseVersion); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("saving path: %w", err)
+	}
+	return nil
+}
+
+// insertPath writes p as version baseVersion+1 inside tx and sets p.ID,
+// p.Version and p.CreatedAt (unless set). The caller commits.
+func insertPath(ctx context.Context, tx *sql.Tx, p *path.Path, baseVersion int) error {
 	var latest int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(version), 0) FROM paths WHERE profile_id = ?`, p.ProfileID).Scan(&latest); err != nil {
@@ -68,9 +80,6 @@ func (s *Store) SavePath(ctx context.Context, p *path.Path, baseVersion int) err
 			string(st.Mode), st.Reason, st.EvidenceSkillID, st.Resource, string(req), st.StackSpecific); err != nil {
 			return fmt.Errorf("inserting step %q: %w", st.Key, err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("saving path: %w", err)
 	}
 	p.ID, p.Version, p.CreatedAt = id, baseVersion+1, now
 	return nil

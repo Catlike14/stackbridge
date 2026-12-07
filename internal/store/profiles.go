@@ -275,20 +275,8 @@ func (s *Store) SetOverrides(ctx context.Context, profileID int64, ov gap.Overri
 	if _, err := tx.ExecContext(ctx, `DELETE FROM gap_overrides WHERE profile_id = ?`, profileID); err != nil {
 		return fmt.Errorf("clearing overrides: %w", err)
 	}
-	for _, r := range ov.Add {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO gap_overrides (profile_id, kind, skill_id, level) VALUES (?, 'add', ?, ?)
-			 ON CONFLICT(profile_id, kind, skill_id) DO UPDATE SET level = excluded.level`,
-			profileID, r.SkillID, int(r.Level)); err != nil {
-			return fmt.Errorf("inserting override: %w", writeErr(err))
-		}
-	}
-	for _, id := range slices.Compact(slices.Sorted(slices.Values(ov.Remove))) {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO gap_overrides (profile_id, kind, skill_id, level) VALUES (?, 'remove', ?, 0)`,
-			profileID, id); err != nil {
-			return fmt.Errorf("inserting override: %w", writeErr(err))
-		}
+	if err := insertOverrides(ctx, tx, profileID, ov); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("setting overrides: %w", err)
@@ -331,6 +319,25 @@ func (s *Store) swapOverride(ctx context.Context, profileID int64, skillID int, 
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("setting override: %w", err)
+	}
+	return nil
+}
+
+func insertOverrides(ctx context.Context, tx *sql.Tx, profileID int64, ov gap.Overrides) error {
+	for _, r := range ov.Add {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO gap_overrides (profile_id, kind, skill_id, level) VALUES (?, 'add', ?, ?)
+			 ON CONFLICT(profile_id, kind, skill_id) DO UPDATE SET level = excluded.level`,
+			profileID, r.SkillID, int(r.Level)); err != nil {
+			return fmt.Errorf("inserting override: %w", writeErr(err))
+		}
+	}
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(ov.Remove))) {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO gap_overrides (profile_id, kind, skill_id, level) VALUES (?, 'remove', ?, 0)`,
+			profileID, id); err != nil {
+			return fmt.Errorf("inserting override: %w", writeErr(err))
+		}
 	}
 	return nil
 }

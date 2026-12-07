@@ -4,6 +4,10 @@
 <datalist id="skills">{{range .Skills}}<option value="{{.Name}}">{{end}}</datalist>
 <section class="card" id="profile">
   <h2>Skill profile</h2>
+  <div class="row">
+    <a class="btn secondary small" href="/api/v1/profiles/{{.Profile.ID}}/export">Export JSON</a>
+    <form method="post" action="/profiles/{{.Profile.ID}}/delete" hx-post="/profiles/{{.Profile.ID}}/delete" hx-confirm="Delete this profile and its path? This cannot be undone."><button class="btn ghost small" type="submit">Delete profile</button></form>
+  </div>
   <form hx-post="/profiles/{{.Profile.ID}}" action="/profiles/{{.Profile.ID}}" method="post" class="grid">
     <label>Name<input name="name" value="{{.Profile.Name}}" required></label>
     <label>Years of experience<input name="years" type="number" min="0" value="{{.Profile.YearsExperience}}"></label>

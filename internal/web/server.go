@@ -65,6 +65,8 @@ func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.profilesPage)
 	mux.HandleFunc("POST /profiles", s.createProfilePage)
+	mux.HandleFunc("POST /profiles/import", s.importProfilePage)
+	mux.HandleFunc("POST /profiles/{id}/delete", s.deleteProfilePage)
 	mux.HandleFunc("GET /profiles/{id}", s.dashboardPage)
 	mux.HandleFunc("POST /profiles/{id}", s.updateProfilePage)
 	mux.HandleFunc("POST /profiles/{id}/goal", s.goalPage)
@@ -97,6 +99,9 @@ func (s *server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/profiles", s.apiListProfiles)
 	mux.HandleFunc("POST /api/v1/profiles", s.apiCreateProfile)
+	mux.HandleFunc("POST /api/v1/profiles/import", s.apiImportProfile)
+	mux.HandleFunc("GET /api/v1/profiles/{id}/export", s.apiExportProfile)
+	mux.HandleFunc("DELETE /api/v1/profiles/{id}", s.apiDeleteProfile)
 	mux.HandleFunc("GET /api/v1/profiles/{id}", s.apiGetProfile)
 	mux.HandleFunc("PUT /api/v1/profiles/{id}", s.apiUpdateProfile)
 	mux.HandleFunc("PUT /api/v1/profiles/{id}/goal", s.apiSetGoal)
