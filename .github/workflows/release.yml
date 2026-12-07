@@ -4,31 +4,54 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
-  packages: write
+# No permissions by default; each job asks for what it needs.
+permissions: {}
 
 jobs:
   binaries:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # The tag name is untrusted input: it reaches shell only through this
+      # variable, is validated first and is always quoted.
+      VERSION: ${{ github.ref_name }}
     steps:
+      - name: Validate tag name
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "refusing to release: tag is not a version like v1.2.3" >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: make release VERSION=${{ github.ref_name }}
+      - name: Build binaries
+        run: make release
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" dist/* \
-            --title "${{ github.ref_name }}" --generate-notes
+          gh release create "$VERSION" dist/* \
+            --title "$VERSION" --generate-notes
 
   image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ github.ref_name }}
     steps:
+      - name: Validate tag name
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "refusing to release: tag is not a version like v1.2.3" >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -51,4 +74,4 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ env.VERSION }}
