@@ -2,6 +2,8 @@ package advisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -95,10 +97,10 @@ func TestGenerateTopicsKeysAndFields(t *testing.T) {
 		t.Fatalf("res = %+v", res)
 	}
 	t0, t1 := res.Value[0], res.Value[1]
-	if t0.Key != "gen-19-1" || t1.Key != "gen-19-2" || t0.SkillID != skRedis || t0.StackSpecific {
+	if t0.Key != TopicKey(skRedis, "Redis data types") || t1.Key != TopicKey(skRedis, "Caching patterns") || t0.SkillID != skRedis || t0.StackSpecific {
 		t.Errorf("topics = %+v", res.Value)
 	}
-	if len(t1.Requires) != 1 || t1.Requires[0] != "gen-19-1" {
+	if len(t1.Requires) != 1 || t1.Requires[0] != t0.Key {
 		t.Errorf("requires = %v", t1.Requires)
 	}
 	if f.request().Feature != "topics" || !strings.Contains(f.request().Prompt, "Redis") {
@@ -112,5 +114,48 @@ func TestGenerateTopicsFallback(t *testing.T) {
 	res := a.GenerateTopics(context.Background(), sk, 0, 3)
 	if res.AI || res.Value != nil || res.Fallback == "" {
 		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestTopicKey(t *testing.T) {
+	sum := sha256.Sum256([]byte("redis data types"))
+	if got, want := TopicKey(19, "Redis data types"), "gen-19-"+hex.EncodeToString(sum[:])[:8]; got != want {
+		t.Errorf("TopicKey = %q, want %q", got, want)
+	}
+	if TopicKey(19, "  Redis   DATA types ") != TopicKey(19, "redis data types") {
+		t.Error("same normalized title must give the same key")
+	}
+	if TopicKey(19, "Redis data types") == TopicKey(19, "Redis caching") {
+		t.Error("different titles must give different keys")
+	}
+}
+
+func TestGenerateTopicsKeysFollowTitles(t *testing.T) {
+	gen := func(titles ...string) []string {
+		items := []string{topicItem(titles[0], 1, 30, ""), topicItem(titles[1], 2, 30, "", 0)}
+		a, _ := newAdvisor(t, &fakeCompleter{out: topicsJSON(items...)})
+		sk, _ := a.Graph.Skill(skRedis)
+		res := a.GenerateTopics(context.Background(), sk, 0, 3)
+		if !res.AI {
+			t.Fatalf("fallback %q", res.Fallback)
+		}
+		return []string{res.Value[0].Key, res.Value[1].Key, res.Value[1].Requires[0]}
+	}
+	a := gen("Redis data types", "Caching patterns")
+	b := gen("Redis data types", "Caching patterns")
+	c := gen("Streams and pub/sub", "Redis data types")
+	if a[0] != b[0] || a[1] != b[1] {
+		t.Errorf("same titles, different keys: %v %v", a, b)
+	}
+	if c[0] == a[0] || c[1] != a[0] || c[2] != c[0] {
+		t.Errorf("keys must follow titles, not positions: %v vs %v", c, a)
+	}
+}
+
+func TestParseTopicsRejectsKeyCollision(t *testing.T) {
+	// Titles that normalize equal collide on the hash.
+	out := topicsJSON(topicItem("Redis basics", 1, 30, ""), topicItem("redis   BASICS", 2, 30, ""))
+	if _, err := parseTopics(skRedis, 0, 3, json.RawMessage(out)); err == nil {
+		t.Error("want error for colliding titles")
 	}
 }

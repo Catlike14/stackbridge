@@ -2,6 +2,8 @@ package advisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,7 +77,7 @@ type topicsOutput struct {
 }
 
 // GenerateTopics asks the model for a curriculum of skill that raises a
-// developer from level from to level to. Keys are gen-<skillID>-<n>. On
+// developer from level from to level to. Keys are TopicKey values. On
 // failure the value is nil and Fallback says why.
 func (a *Advisor) GenerateTopics(ctx context.Context, skill skillgraph.Skill, from, to profile.Level) Result[[]catalog.Topic] {
 	req := agent.Request{
@@ -104,7 +106,16 @@ func parseTopics(skillID int, from, to profile.Level, raw json.RawMessage) ([]ca
 	if n < minGenTopics || n > maxGenTopics {
 		return nil, fmt.Errorf("%d topics, want %d..%d", n, minGenTopics, maxGenTopics)
 	}
-	keyOf := func(i int) string { return fmt.Sprintf("gen-%d-%d", skillID, i+1) }
+	keys := make([]string, n)
+	seenKey := map[string]bool{}
+	for i, o := range out.Topics {
+		keys[i] = TopicKey(skillID, o.Title)
+		if seenKey[keys[i]] {
+			return nil, fmt.Errorf("topic %d: title collides with an earlier topic", i)
+		}
+		seenKey[keys[i]] = true
+	}
+	keyOf := func(i int) string { return keys[i] }
 	seen := map[string]bool{}
 	topics := make([]catalog.Topic, 0, n)
 	prev := from
@@ -148,6 +159,16 @@ func parseTopics(skillID int, from, to profile.Level, raw json.RawMessage) ([]ca
 		})
 	}
 	return topics, nil
+}
+
+// TopicKey returns the stable key of a generated topic: gen-<skillID>-<h>, where
+// h is the first 8 lowercase hex characters of the SHA-256 of the title,
+// lowercased with whitespace runs collapsed. The key follows the title, so a
+// different lesson never inherits another lesson's progress.
+func TopicKey(skillID int, title string) string {
+	norm := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	sum := sha256.Sum256([]byte(norm))
+	return fmt.Sprintf("gen-%d-%s", skillID, hex.EncodeToString(sum[:])[:8])
 }
 
 // checkResource accepts an empty string or a plain https URL.
