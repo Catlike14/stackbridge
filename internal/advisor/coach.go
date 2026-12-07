@@ -18,6 +18,9 @@ const (
 	maxReadItem = 200
 )
 
+// defaultCoachMinutes is the fallback session length when nothing else is known.
+const defaultCoachMinutes = 20
+
 const coachSystem = `You are a practical coach for one learning step. Write a single hands-on
 exercise (20 to 800 characters) that a developer can finish in the step's
 time, builds something small and runnable, and uses the developer's existing
@@ -64,7 +67,7 @@ func (a *Advisor) Coach(ctx context.Context, p profile.Profile, step path.Step) 
 	if err == nil {
 		return Result[CoachCard]{Value: card, AI: true, Provider: provider}
 	}
-	return Result[CoachCard]{Value: ruleCoach(step), Fallback: a.fell(ctx, featureCoach, err)}
+	return Result[CoachCard]{Value: ruleCoach(step, p.DailyMinutes), Fallback: a.fell(ctx, featureCoach, err)}
 }
 
 func parseCoach(raw json.RawMessage) (CoachCard, error) {
@@ -95,9 +98,21 @@ func parseCoach(raw json.RawMessage) (CoachCard, error) {
 	return c, nil
 }
 
-func ruleCoach(step path.Step) CoachCard {
+// ruleCoach builds the fallback card. The session lasts the step's minutes,
+// capped by the daily budget.
+func ruleCoach(step path.Step, budget int) CoachCard {
+	minutes := step.Minutes
+	if minutes <= 0 {
+		minutes = step.BaseMinutes
+	}
+	if budget > 0 && (minutes <= 0 || budget < minutes) {
+		minutes = budget
+	}
+	if minutes <= 0 {
+		minutes = defaultCoachMinutes
+	}
 	c := CoachCard{
-		Exercise: fmt.Sprintf("Spend 20 minutes on %s: read the resource, then write a small program that uses it.", step.Title),
+		Exercise: fmt.Sprintf("Spend %d minutes on %s: read the resource, then write a small program that uses it.", minutes, step.Title),
 		DoneWhen: "Your small program runs and you can explain what it does.",
 	}
 	if step.Resource != "" {

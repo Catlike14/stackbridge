@@ -96,7 +96,8 @@ func fallbackReason(err error) (reason, class string) {
 // fell records a fallback run for feature and returns the user-facing reason.
 func (a *Advisor) fell(ctx context.Context, feature string, cause error) string {
 	reason, class := fallbackReason(cause)
-	if a.Recorder != nil {
+	// A cancelled caller is not an AI failure worth logging.
+	if a.Recorder != nil && !errors.Is(cause, context.Canceled) {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 		defer cancel()
 		err := a.Recorder.RecordRun(rctx, agent.Run{

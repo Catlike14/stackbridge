@@ -94,7 +94,7 @@ func openSteps(steps []path.Step) []path.Step {
 func (a *Advisor) Transfer(ctx context.Context, p profile.Profile, steps []path.Step) Result[[]path.Adjustment] {
 	open := openSteps(steps)
 	if len(open) == 0 {
-		return Result[[]path.Adjustment]{Value: []path.Adjustment{}, Fallback: "No open steps to adjust"}
+		return Result[[]path.Adjustment]{Value: []path.Adjustment{}} // not a failure: nothing to adjust
 	}
 	ps := make([]promptStep, 0, len(open))
 	for _, s := range open {

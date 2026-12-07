@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Catlike14/stackbridge/internal/advisor"
 	"github.com/Catlike14/stackbridge/internal/agent"
 	"github.com/Catlike14/stackbridge/internal/app"
 	"github.com/Catlike14/stackbridge/internal/catalog"
@@ -378,15 +377,15 @@ func (s *server) apiSetGoal(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) apiGaps(w http.ResponseWriter, r *http.Request) {
 	id, err := profileID(r)
-	var d app.Dashboard
+	var gaps []gap.Gap
 	if err == nil {
-		d, err = s.svc.Dashboard(r.Context(), id)
+		gaps, err = s.svc.Gaps(r.Context(), id)
 	}
 	if err != nil {
 		s.apiFail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toGapDTOs(d.Gaps))
+	writeJSON(w, http.StatusOK, toGapDTOs(gaps))
 }
 
 func (s *server) apiAddGap(w http.ResponseWriter, r *http.Request) {
@@ -402,12 +401,12 @@ func (s *server) apiAddGap(w http.ResponseWriter, r *http.Request) {
 		s.apiFail(w, r, err)
 		return
 	}
-	d, err := s.svc.Dashboard(r.Context(), id)
+	gaps, err := s.svc.Gaps(r.Context(), id)
 	if err != nil {
 		s.apiFail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toGapDTOs(d.Gaps))
+	writeJSON(w, http.StatusCreated, toGapDTOs(gaps))
 }
 
 func (s *server) apiRemoveGap(w http.ResponseWriter, r *http.Request) {
@@ -501,7 +500,7 @@ func (s *server) apiDebate(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = decode(w, r, &in)
 	}
-	var res advisor.Result[advisor.DebateReply]
+	var res app.DebateResult
 	if err == nil {
 		res, err = s.svc.Debate(r.Context(), id, in.Message)
 	}
@@ -510,8 +509,8 @@ func (s *server) apiDebate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, debateResponse{
-		Verdict: res.Value.Verdict, Message: res.Value.Message, Order: res.Value.Order,
-		AI: res.AI, Provider: res.Provider, Fallback: res.Fallback,
+		Verdict: res.Reply.Value.Verdict, Message: res.Reply.Value.Message, Order: res.Reply.Value.Order,
+		AI: res.Reply.AI, Provider: res.Reply.Provider, Fallback: res.Reply.Fallback,
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 const defaultClaudeModel = "haiku"
@@ -46,6 +47,12 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (json.RawMessage,
 	}
 	out, err := runCLI(ctx, c.command, "claude", path, args, req.Prompt, tempDir())
 	if err != nil {
+		// A failed run may still print a JSON envelope saying why (for example
+		// "Not logged in"); prefer that over the bare exit status.
+		var env claudeEnvelope
+		if json.Unmarshal(out, &env) == nil && env.IsError && strings.TrimSpace(env.Result) != "" {
+			return nil, fmt.Errorf("claude: %s: %w", excerpt(env.Result, "error"), ErrUnavailable)
+		}
 		return nil, err
 	}
 	var env claudeEnvelope

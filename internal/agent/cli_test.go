@@ -45,6 +45,9 @@ func TestHelperProcess(t *testing.T) {
 		in, _ := os.ReadFile("/dev/stdin")
 		b, _ := json.Marshal(map[string]any{"args": args, "stdin": string(in)})
 		fmt.Printf(`{"is_error":false,"result":"","structured_output":%s}`, b)
+	case "fail-envelope":
+		fmt.Print(payload)
+		os.Exit(1)
 	case "fail":
 		fmt.Fprint(os.Stderr, strings.Repeat("boom\n", 100))
 		os.Exit(3)
@@ -198,5 +201,24 @@ func TestDetectFindsBinaries(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if got := Detect(""); len(got) != 0 {
 		t.Fatalf("missing got %v", got)
+	}
+}
+
+func TestClaudeExitErrorUsesEnvelopeResult(t *testing.T) {
+	tests := []struct {
+		name, stdout, wantIn string
+	}{
+		{"envelope", `{"is_error":true,"result":"Not logged in\n  Please run /login"}`, "Not logged in Please run /login"},
+		{"no envelope", `oops`, "exit status 1"},
+		{"envelope without error flag", `{"is_error":false,"result":"fine"}`, "exit status 1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ClaudeCLI{command: helperCommand("fail-envelope", tc.stdout)}
+			_, err := c.Complete(context.Background(), testReq)
+			if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), tc.wantIn) {
+				t.Errorf("err = %v, want ErrUnavailable containing %q", err, tc.wantIn)
+			}
+		})
 	}
 }

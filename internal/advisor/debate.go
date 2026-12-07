@@ -65,7 +65,7 @@ func (a *Advisor) Debate(ctx context.Context, p profile.Profile, steps []path.St
 	open := openSteps(steps)
 	message = strings.TrimSpace(message)
 	if len(open) < 2 || message == "" {
-		return Result[DebateReply]{Value: ruleDebate(open), Fallback: "Nothing to debate"}
+		return Result[DebateReply]{Value: ruleDebate(open)} // not a failure: no AI call was needed
 	}
 	var b strings.Builder
 	b.WriteString(a.profileBlock(p))

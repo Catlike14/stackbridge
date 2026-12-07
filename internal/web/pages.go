@@ -374,7 +374,7 @@ func (s *server) goalPage(w http.ResponseWriter, r *http.Request) {
 		case res.AI:
 			return outcome{notice: "Goal interpreted by AI · " + res.Provider + "."}, nil
 		case res.Fallback != "":
-			return outcome{notice: "AI unavailable — " + res.Fallback + ". Used rule-based matching."}, nil
+			return outcome{notice: "Goal matched to a template by rules (" + res.Fallback + ")."}, nil
 		}
 		return outcome{notice: "Goal saved."}, nil
 	})(w, r)
@@ -478,24 +478,15 @@ func (s *server) debatePage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	d, err := s.svc.Dashboard(r.Context(), id)
-	if err == nil && !d.HasPath {
-		err = fmt.Errorf("%w: no learning path yet", profile.ErrInvalid)
-	}
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	latest := d.Path
 	res, err := s.svc.Debate(r.Context(), id, msg)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	v := debateView{ID: id, Base: latest.Version, Message: msg, Reply: res.Value, Badge: aiBadge(res)}
-	for _, key := range res.Value.Order {
-		if i := slices.IndexFunc(latest.Steps, func(st path.Step) bool { return st.Key == key }); i >= 0 {
-			v.Titles = append(v.Titles, latest.Steps[i].Title)
+	v := debateView{ID: id, Base: res.Version, Message: msg, Reply: res.Reply.Value, Badge: aiBadge(res.Reply)}
+	for _, key := range res.Reply.Value.Order {
+		if i := slices.IndexFunc(res.Steps, func(st path.Step) bool { return st.Key == key }); i >= 0 {
+			v.Titles = append(v.Titles, res.Steps[i].Title)
 		}
 	}
 	s.draw(w, r, http.StatusOK, "debate", v)
@@ -508,17 +499,12 @@ func (s *server) coachPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	step, err := s.svc.Step(r.Context(), id, key)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
 	res, err := s.svc.Coach(r.Context(), id, key)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	v := coachView{Step: step, Card: res.Value, Badge: aiBadge(res)}
+	v := coachView{Step: res.Step, Card: res.Card.Value, Badge: aiBadge(res.Card)}
 	s.draw(w, r, http.StatusOK, "coach", v)
 }
 

@@ -132,7 +132,8 @@ func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer
 			Logger:         log,
 		}
 	}
-	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv}
+	demo := getenv("STACKBRIDGE_DEMO") == "1"
+	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: demo, Log: log}
 
 	if *seed || *seedOnly {
 		id, err := svc.Seed(ctx)
@@ -147,7 +148,7 @@ func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           web.NewServer(svc, faults, getenv("STACKBRIDGE_DEMO") == "1", log),
+		Handler:           web.NewServer(svc, faults, demo, log),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      writeTimeout,
 	}

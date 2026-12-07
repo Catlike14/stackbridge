@@ -39,7 +39,7 @@ func TestCoachRejects(t *testing.T) {
 			if res.AI {
 				t.Fatal("accepted")
 			}
-			if !strings.HasPrefix(res.Value.Exercise, "Spend 20 minutes on Title a:") || len(res.Value.Read) != 1 || res.Value.DoneWhen == "" {
+			if !strings.HasPrefix(res.Value.Exercise, "Spend 30 minutes on Title a:") || len(res.Value.Read) != 1 || res.Value.DoneWhen == "" {
 				t.Errorf("fallback = %+v", res.Value)
 			}
 		})
@@ -71,6 +71,27 @@ func TestFallbackReasons(t *testing.T) {
 			a, _ := newAdvisor(t, &fakeCompleter{err: c.err})
 			if res := a.Coach(context.Background(), phpProfile(), path.Step{Title: "T"}); res.Fallback != c.want {
 				t.Errorf("fallback = %q, want %q", res.Fallback, c.want)
+			}
+		})
+	}
+}
+
+func TestRuleCoachMinutes(t *testing.T) {
+	tests := []struct {
+		name   string
+		step   path.Step
+		budget int
+		want   string
+	}{
+		{"step minutes", path.Step{Title: "T", Minutes: 35, BaseMinutes: 45}, 60, "Spend 35 minutes"},
+		{"capped by budget", path.Step{Title: "T", Minutes: 45}, 30, "Spend 30 minutes"},
+		{"base minutes when skipped", path.Step{Title: "T", BaseMinutes: 40}, 60, "Spend 40 minutes"},
+		{"default", path.Step{Title: "T"}, 0, "Spend 20 minutes"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ruleCoach(tc.step, tc.budget).Exercise; !strings.HasPrefix(got, tc.want) {
+				t.Errorf("exercise = %q, want prefix %q", got, tc.want)
 			}
 		})
 	}

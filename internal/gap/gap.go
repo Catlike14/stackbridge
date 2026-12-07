@@ -2,7 +2,8 @@
 package gap
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 
 	"github.com/Catlike14/stackbridge/internal/catalog"
 	"github.com/Catlike14/stackbridge/internal/profile"
@@ -78,8 +79,8 @@ func Analyze(p profile.Profile, reqs []catalog.Requirement, ov Overrides, g *ski
 			out = append(out, x)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return g.Depth(out[i].SkillID) < g.Depth(out[j].SkillID)
+	slices.SortStableFunc(out, func(a, b Gap) int {
+		return cmp.Compare(g.Depth(a.SkillID), g.Depth(b.SkillID))
 	})
 	return out
 }

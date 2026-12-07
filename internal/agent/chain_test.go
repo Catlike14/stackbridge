@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -199,47 +200,83 @@ func TestChainNoProvider(t *testing.T) {
 	}
 }
 
-func TestChainFaultGarbage(t *testing.T) {
-	rec := &memRecorder{}
-	a := okStub("a", `{"ok":true}`)
-	c := newChain(rec, a)
-	c.Faults = &FaultSwitch{}
-	c.Faults.Set(FaultGarbage)
-	_, err := c.Do(context.Background(), Request{}, needsOK)
-	if !errors.Is(err, ErrInvalidOutput) || a.Calls() != 0 {
-		t.Fatalf("err=%v calls=%d", err, a.Calls())
+func TestChainFaults(t *testing.T) {
+	tests := []struct {
+		name         string
+		mode         FaultMode
+		validate     func(json.RawMessage) error
+		wantErr      error
+		wantOutcome  Outcome
+		wantProvider string
+		wantRuns     int
+	}{
+		{"garbage", FaultGarbage, needsOK, ErrInvalidOutput, Invalid, "a+fault:garbage", 1},
+		{"error", FaultError, nil, ErrUnavailable, Failed, "a+fault:error", 2},
+		{"timeout", FaultTimeout, nil, ErrTimeout, TimedOut, "a+fault:timeout", 1},
 	}
-	runs := rec.Runs()
-	if len(runs) != 1 || runs[0].Outcome != Invalid || runs[0].Provider != "a+fault:garbage" {
-		t.Fatalf("runs = %+v", runs)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &memRecorder{}
+			a := okStub("a", `{"ok":true}`)
+			c := newChain(rec, a)
+			c.AttemptTimeout = 40 * time.Millisecond
+			c.Faults = &FaultSwitch{}
+			c.Faults.Set(tc.mode)
+			_, err := c.Do(context.Background(), Request{}, tc.validate)
+			if !errors.Is(err, tc.wantErr) || a.Calls() != 0 {
+				t.Fatalf("err=%v calls=%d, want %v and no provider call", err, a.Calls(), tc.wantErr)
+			}
+			runs := rec.Runs()
+			if len(runs) != tc.wantRuns || runs[0].Outcome != tc.wantOutcome || runs[0].Provider != tc.wantProvider {
+				t.Fatalf("runs = %+v", runs)
+			}
+		})
 	}
 }
 
-func TestChainFaultError(t *testing.T) {
-	rec := &memRecorder{}
-	a := okStub("a", `{"ok":true}`)
-	c := newChain(rec, a)
-	c.Faults = &FaultSwitch{}
-	c.Faults.Set(FaultError)
-	_, err := c.Do(context.Background(), Request{}, nil)
-	if !errors.Is(err, ErrUnavailable) || a.Calls() != 0 {
-		t.Fatalf("err=%v calls=%d", err, a.Calls())
+func TestClassify(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		wantOut   Outcome
+		wantClass string
+	}{
+		{"nil", nil, OK, ""},
+		{"invalid", fmt.Errorf("x: %w", ErrInvalidOutput), Invalid, "invalid_output"},
+		{"timeout", fmt.Errorf("x: %w", ErrTimeout), TimedOut, "timeout"},
+		{"unavailable", fmt.Errorf("x: %w", ErrUnavailable), Failed, "unavailable"},
+		{"other", errors.New("boom"), Failed, "error"},
+		{"invalid wins over timeout", errors.Join(ErrInvalidOutput, ErrTimeout), Invalid, "invalid_output"},
 	}
-	if rs := rec.Runs(); len(rs) != 2 || rs[0].Provider != "a+fault:error" {
-		t.Fatalf("runs = %+v", rs)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, class := classify(tc.err)
+			if out != tc.wantOut || class != tc.wantClass {
+				t.Errorf("classify = %v, %q; want %v, %q", out, class, tc.wantOut, tc.wantClass)
+			}
+		})
 	}
 }
 
-func TestChainFaultTimeout(t *testing.T) {
-	rec := &memRecorder{}
-	a := okStub("a", `{"ok":true}`)
-	c := newChain(rec, a)
-	c.AttemptTimeout = 40 * time.Millisecond
-	c.Faults = &FaultSwitch{}
-	c.Faults.Set(FaultTimeout)
-	_, err := c.Do(context.Background(), Request{}, nil)
-	if !errors.Is(err, ErrTimeout) || a.Calls() != 0 {
-		t.Fatalf("err=%v calls=%d", err, a.Calls())
+func TestTruncate(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{"shorter", "abc", 5, "abc"},
+		{"exact", "abc", 3, "abc"},
+		{"cut", "abcdef", 3, "abc"},
+		{"runes not bytes", "ééé", 2, "éé"},
+		{"empty", "", 3, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := truncate(tc.in, tc.n); got != tc.want {
+				t.Errorf("truncate(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -30,7 +30,7 @@ make run
 ```
 
 Open http://localhost:8080. `make run` builds the binary and starts it with a demo profile
-("Demo: PHP developer") and the demo fault controls on the agent page. The demo starts by
+("Demo: PHP developer") and the demo clock buttons. The fault controls on the agent page are always available. The demo starts by
 clicking Regenerate on the dashboard.
 
 ## Configuration
@@ -43,7 +43,7 @@ clicking Regenerate on the dashboard.
 | `STACKBRIDGE_MODEL_CLAUDE` | `haiku` | Model passed to the `claude` CLI |
 | `STACKBRIDGE_MODEL_CODEX` | CLI default | Model passed to the `codex` CLI |
 | `STACKBRIDGE_LLM_FAULT` | none | Initial injected fault: `error`, `timeout` or `garbage` |
-| `STACKBRIDGE_DEMO` | unset | `1` shows the fault controls in the UI |
+| `STACKBRIDGE_DEMO` | unset | `1` enables the demo banner and the simulated clock ("Next day") |
 
 Flags: `-seed` creates the demo profile if missing; `-seed-only` seeds and exits.
 
@@ -52,7 +52,7 @@ Flags: `-seed` creates the demo profile if missing; `-seed-only` seeds and exits
 ```
 # list profiles and skills
 curl localhost:8080/api/v1/profiles
-curl 'localhost:8080/api/v1/skills'
+curl 'localhost:8080/api/v1/skills?q=go'
 
 # set a goal from a catalog template
 curl -X PUT localhost:8080/api/v1/profiles/1/goal \
@@ -92,8 +92,8 @@ Dependencies point down: handlers stay thin and call `app.Service`.
 
 ## How the AI fails gracefully
 
-- Provider chain: providers are tried in order; each gets one retry unless its output was
-  invalid.
+- Provider chain: providers are tried in order; each gets one retry for transient errors;
+  timeouts and invalid output go straight to the next provider.
 - Timeouts: 25 s per attempt, 45 s per agent call, and the parent request cancels the chain.
 - Validation guardrails: every answer must match a strict JSON schema and pass domain checks
   (a skip needs evidence from a known skill, a shortening must be shorter, a reorder must keep
@@ -102,7 +102,7 @@ Dependencies point down: handlers stay thin and call `app.Service`.
   a usable path, with a badge that says why AI was not used.
 - Agent log: every attempt is stored (feature, provider, outcome, error class, latency) and
   shown on the `/agent` page and at `/api/v1/agent/runs`.
-- Fault injection: in demo mode, set `error`, `timeout` or `garbage` on the agent page (or
+- Fault injection: always available, set `error`, `timeout` or `garbage` on the agent page (or
   `STACKBRIDGE_LLM_FAULT`) to watch the fallback happen. Faults only affect the LLM provider chain; with no provider
   installed the AI features already run on rule-based fallbacks.
 

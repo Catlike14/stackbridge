@@ -55,7 +55,9 @@ func Detect(spec string) []Completer {
 }
 
 // runCLI runs the command with stdin and returns stdout, mapping failures to
-// the agent sentinels. Messages never include paths or environment.
+// the agent sentinels. Messages never include paths or environment. When the
+// command exits non-zero, the stdout collected so far is returned with the
+// error so callers can read a structured error from it.
 func runCLI(ctx context.Context, command commandFunc, provider, path string, args []string, stdin, dir string) ([]byte, error) {
 	if command == nil {
 		command = exec.CommandContext
@@ -79,7 +81,7 @@ func runCLI(ctx context.Context, command commandFunc, provider, path string, arg
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("%s: binary not found: %w", provider, ErrUnavailable)
 		}
-		return nil, fmt.Errorf("%s: run failed (%s): %w", provider, excerpt(stderr.String(), exitText(err)), ErrUnavailable)
+		return stdout.Bytes(), fmt.Errorf("%s: run failed (%s): %w", provider, excerpt(stderr.String(), exitText(err)), ErrUnavailable)
 	}
 	return stdout.Bytes(), nil
 }

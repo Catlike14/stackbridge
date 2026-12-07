@@ -85,6 +85,7 @@ func newFixture(t *testing.T, demo bool) *fixture {
 	svc := &app.Service{
 		Store: st, Graph: g, Catalog: cat,
 		Advisor: &advisor.Advisor{Chain: chain, Graph: g, Catalog: cat, Recorder: st},
+		Demo:    demo,
 	}
 	faults := &agent.FaultSwitch{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -608,4 +609,56 @@ func validOrder(steps []path.Step, order []string) bool {
 		}
 	}
 	return true
+}
+
+func TestUnmappableGoalShowsInlineError(t *testing.T) {
+	f := newFixture(t, false)
+	id, err := f.svc.CreateProfile(context.Background(), profile.Profile{
+		Name: "Grace", YearsExperience: 3, HomeSkillID: skPHP, DailyMinutes: 60,
+		Skills: []profile.SkillLevel{{SkillID: skPHP, Level: profile.Advanced}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"kind": {"role"}, "text": {"Become a Rust embedded engineer"}}.Encode()
+	rec := f.do("POST", idPath(id, "/goal"), form, map[string]string{"HX-Request": "true"})
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "Couldn&#39;t map the goal") && !strings.Contains(body, "Couldn't map the goal") {
+		t.Fatalf("status %d, want the inline map message, got %s", rec.Code, body)
+	}
+	if strings.Contains(body, "Nothing to learn") {
+		t.Error("unmappable goal shows Nothing to learn")
+	}
+}
+
+func TestGapsEmptyStates(t *testing.T) {
+	f := newFixture(t, false)
+	id, err := f.svc.CreateProfile(context.Background(), profile.Profile{
+		Name: "Linus", YearsExperience: 3, HomeSkillID: skPHP, DailyMinutes: 60,
+		Skills: []profile.SkillLevel{{SkillID: skPHP, Level: profile.Advanced}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	if !strings.Contains(b, "Set a goal to see your gaps") || strings.Contains(b, "Nothing to learn") {
+		t.Error("profile without requirements must ask for a goal")
+	}
+	// Requirements exist and the user removes every resulting gap.
+	if _, err := f.svc.SetGoal(context.Background(), id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	gaps, err := f.svc.Gaps(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range gaps {
+		if err := f.svc.RemoveGap(context.Background(), id, g.SkillID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b = f.do("GET", idPath(id, ""), "", nil).Body.String()
+	if !strings.Contains(b, "Nothing to learn for this goal") {
+		t.Error("requirements without gaps must show Nothing to learn")
+	}
 }

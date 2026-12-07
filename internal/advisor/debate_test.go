@@ -102,3 +102,33 @@ func TestDebateFallbackDefends(t *testing.T) {
 		t.Error("no fallback run")
 	}
 }
+
+func TestNonFailuresAreNotFallbacks(t *testing.T) {
+	a, rec := newAdvisor(t, &fakeCompleter{out: `{}`})
+	d := a.Debate(context.Background(), phpProfile(), debateSteps()[:1], "why?")
+	if d.AI || d.Fallback != "" || d.Value.Message == "" {
+		t.Errorf("debate with one step = %+v", d)
+	}
+	done := step("a", 30, false)
+	done.Status = path.Done
+	tr := a.Transfer(context.Background(), phpProfile(), []path.Step{done})
+	if tr.AI || tr.Fallback != "" || len(tr.Value) != 0 {
+		t.Errorf("transfer without open steps = %+v", tr)
+	}
+	if n := len(rec.fallbacks()); n != 0 {
+		t.Errorf("%d fallback runs recorded, want 0", n)
+	}
+}
+
+func TestCanceledCallRecordsNoFallback(t *testing.T) {
+	a, rec := newAdvisor(t, &fakeCompleter{out: `{}`})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := a.Debate(ctx, phpProfile(), debateSteps(), "x")
+	if res.AI || res.Fallback == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	if n := len(rec.fallbacks()); n != 0 {
+		t.Errorf("%d fallback runs recorded for a cancelled call", n)
+	}
+}
