@@ -69,6 +69,8 @@ func parseClock(s string) (h, m int) {
 
 // escape applies the RFC 5545 section 3.3.11 TEXT escaping.
 func escape(s string) string {
+	// Invalid UTF-8 can't be folded on rune boundaries; replace it first.
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	return strings.NewReplacer(`\`, `\\`, ";", `\;`, ",", `\,`, "\n", `\n`).Replace(s)
@@ -82,6 +84,11 @@ func writeFolded(b *strings.Builder, s string) {
 		cut := limit
 		for cut > 0 && !utf8.RuneStart(s[cut]) {
 			cut--
+		}
+		if cut == 0 {
+			// No rune start within the limit (invalid input): cut after one
+			// rune so the loop always advances.
+			_, cut = utf8.DecodeRuneInString(s)
 		}
 		b.WriteString(s[:cut])
 		b.WriteString("\r\n ")

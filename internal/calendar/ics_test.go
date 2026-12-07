@@ -85,6 +85,26 @@ func TestICSEscapesAndFolds(t *testing.T) {
 	}
 }
 
+func TestICSInvalidUTF8Terminates(t *testing.T) {
+	bad := strings.Repeat("\x80", 200)
+	done := make(chan string, 1)
+	go func() {
+		done <- string(ICS(bad, 1, []path.Session{{Date: day(7), Minutes: 5, Items: []path.SessionItem{
+			{Title: bad, Minutes: 5, Part: 1, Parts: 1},
+		}}}, "08:30", stamp))
+	}()
+	select {
+	case out := <-done:
+		for _, l := range strings.Split(strings.TrimSuffix(out, "\r\n"), "\r\n") {
+			if len(l) > 75 || !utf8.ValidString(l) {
+				t.Fatalf("bad line %q", l)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ICS did not terminate on invalid UTF-8")
+	}
+}
+
 func TestICSEmptyPlan(t *testing.T) {
 	got := string(ICS("Ada", 1, nil, "08:30", stamp))
 	if strings.Contains(got, "VEVENT") || !strings.HasPrefix(got, "BEGIN:VCALENDAR\r\n") || !strings.HasSuffix(got, "END:VCALENDAR\r\n") {

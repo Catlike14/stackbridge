@@ -57,6 +57,8 @@ func TestValidate(t *testing.T) {
 		{"no goal", func(p *Profile) { p.Goal = Goal{} }, false},
 		{"no home skill", func(p *Profile) { p.HomeSkillID = 0 }, false},
 		{"empty name", func(p *Profile) { p.Name = "  " }, true},
+		{"invalid UTF-8 name", func(p *Profile) { p.Name = "Bad\x80\x80" }, true},
+		{"invalid UTF-8 goal", func(p *Profile) { p.Goal.Text = "Go\xff" }, true},
 		{"negative years", func(p *Profile) { p.YearsExperience = -1 }, true},
 		{"too many years", func(p *Profile) { p.YearsExperience = 61 }, true},
 		{"unknown skill", func(p *Profile) { p.Skills[0].SkillID = 9999 }, true},

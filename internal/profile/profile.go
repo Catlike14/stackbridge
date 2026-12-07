@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 	"time"
 
 	"github.com/Catlike14/stackbridge/internal/skillgraph"
@@ -83,6 +84,9 @@ var ErrInvalid = errors.New("profile: invalid")
 
 // Validate checks the profile against the skill graph.
 func (p Profile) Validate(g *skillgraph.Graph) error {
+	if !utf8.ValidString(p.Name) || !utf8.ValidString(p.Goal.Text) {
+		return fmt.Errorf("%w: text must be valid UTF-8", ErrInvalid)
+	}
 	if strings.TrimSpace(p.Name) == "" {
 		return fmt.Errorf("%w: name is required", ErrInvalid)
 	}
