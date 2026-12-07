@@ -159,7 +159,10 @@ func checkResource(s string) (string, error) {
 		return "", errors.New("resource URL too long")
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	if strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+		return "", errors.New("resource URL contains whitespace")
+	}
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return "", errors.New("resource must be an https URL")
 	}
 	return s, nil

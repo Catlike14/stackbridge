@@ -34,6 +34,9 @@ type Service struct {
 	Now func() time.Time
 	// Demo enables the simulated clock offset; without it the offset is ignored.
 	Demo bool
+	// topicsTimeout bounds one round of AI topic generation; 0 means
+	// defaultTopicsTimeout.
+	topicsTimeout time.Duration
 	// Log receives warnings; nil means slog.Default.
 	Log *slog.Logger
 }
@@ -341,6 +344,10 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 // topics for.
 const maxGeneratedSkills = 3
 
+// defaultTopicsTimeout bounds the whole concurrent topic generation so
+// Regenerate stays within the server's write timeout.
+const defaultTopicsTimeout = 60 * time.Second
+
 // topicSource serves catalog topics first and stored AI-written topics for
 // skills the catalog does not cover.
 type topicSource struct {
@@ -389,6 +396,12 @@ func (s *Service) generateTopics(ctx context.Context, gaps []gap.Gap, stored map
 			todo = append(todo, g)
 		}
 	}
+	timeout := s.topicsTimeout
+	if timeout <= 0 {
+		timeout = defaultTopicsTimeout
+	}
+	gctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	results := make([]advisor.Result[[]catalog.Topic], len(todo))
 	var wg sync.WaitGroup
 	for i, g := range todo {
@@ -399,7 +412,7 @@ func (s *Service) generateTopics(ctx context.Context, gaps []gap.Gap, stored map
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i] = s.Advisor.GenerateTopics(ctx, sk, g.Current, g.Target)
+			results[i] = s.Advisor.GenerateTopics(gctx, sk, g.Current, g.Target)
 		}()
 	}
 	wg.Wait()
@@ -411,7 +424,9 @@ func (s *Service) generateTopics(ctx context.Context, gaps []gap.Gap, stored map
 		stored[g.SkillID] = res.Value
 		if err := s.Store.SaveGeneratedTopics(ctx, g.SkillID, res.Provider, res.Value); err != nil {
 			s.logger().Warn("saving generated topics", "skill", g.SkillID, "err", err)
+			continue
 		}
+		s.logger().Info("saved generated topics", "skill", g.SkillID, "count", len(res.Value), "provider", res.Provider)
 	}
 }
 

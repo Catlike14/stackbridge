@@ -58,6 +58,8 @@ func TestGenerateTopicsValidation(t *testing.T) {
 		{"duplicate title", topicsJSON(topicItem("Redis basics", 1, 30, ""), topicItem("REDIS BASICS", 2, 30, "")), 0, false, 0},
 		{"javascript url", topicsJSON(topicItem("Redis basics", 1, 30, "javascript:alert(1)"), topicItem("Redis more", 2, 30, "")), 0, false, 0},
 		{"http url", topicsJSON(topicItem("Redis basics", 1, 30, "http://x"), topicItem("Redis more", 2, 30, "")), 0, false, 0},
+		{"userinfo", topicsJSON(topicItem("Redis basics", 1, 30, "https://user:pw@redis.io/"), topicItem("Redis more", 2, 30, "")), 0, false, 0},
+		{"whitespace", topicsJSON(topicItem("Redis basics", 1, 30, "https://redis.io/a b"), topicItem("Redis more", 2, 30, "")), 0, false, 0},
 		{"no host", topicsJSON(topicItem("Redis basics", 1, 30, "https://"), topicItem("Redis more", 2, 30, "")), 0, false, 0},
 		{"long url", topicsJSON(topicItem("Redis basics", 1, 30, "https://x.io/"+strings.Repeat("a", 200)), topicItem("Redis more", 2, 30, "")), 0, false, 0},
 		{"self requires", topicsJSON(topicItem("Redis basics", 1, 30, "", 0), topicItem("Redis more", 2, 30, "")), 0, false, 0},

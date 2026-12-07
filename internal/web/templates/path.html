@@ -46,7 +46,7 @@
     <form class="inline" hx-post="/profiles/{{.Profile.ID}}/path" action="/profiles/{{.Profile.ID}}/path" method="post" hx-disabled-elt="this, find button">
       <input type="hidden" name="base" value="{{if .HasPath}}{{.Path.Version}}{{else}}0{{end}}"><input type="hidden" name="ai" value="0">
       <button class="btn secondary" type="submit">Regenerate (rules only)</button></form>
-    <span class="spinner htmx-indicator" id="ind-regen"><i></i>Asking the AI…</span>
+    <span class="spinner htmx-indicator" id="ind-regen"><i></i>Asking the AI… this can take up to a minute</span>
   </div>
   {{if .HasPath}}
   <form class="debate-form" hx-post="/profiles/{{.Profile.ID}}/debate" action="/profiles/{{.Profile.ID}}/debate" method="post" hx-target="#debate-out" hx-swap="innerHTML" hx-indicator="#ind-debate" hx-disabled-elt="this, find button">

@@ -786,3 +786,40 @@ func TestDeleteGeneratedTopics(t *testing.T) {
 		t.Errorf("stored = %v", st)
 	}
 }
+
+// blockingAI blocks every topics call until its context is done.
+type blockingAI struct{}
+
+func (blockingAI) Name() string { return "blocking" }
+
+func (blockingAI) Complete(ctx context.Context, req agent.Request) (agent.Completion, error) {
+	if req.Feature == "topics" {
+		<-ctx.Done()
+	}
+	return agent.Completion{}, agent.ErrUnavailable
+}
+
+func TestRegenerateBoundsTopicGeneration(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	s.Advisor.Chain.Providers = []agent.Completer{blockingAI{}}
+	s.Advisor.Chain.AttemptTimeout = 30 * time.Second
+	s.Advisor.Chain.Deadline = 30 * time.Second
+	s.topicsTimeout = 100 * time.Millisecond
+	id := mustCreate(t, s, phpDev())
+	if err := s.AddGap(ctx, id, skRedis, profile.Advanced); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r, err := s.Regenerate(ctx, id, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("Regenerate took %v", time.Since(start))
+	}
+	gen, generic := genKeys(r.Path.Steps)
+	if len(gen) != 0 || len(generic) != 4 {
+		t.Fatalf("gen = %v, generic = %v", gen, generic)
+	}
+}
