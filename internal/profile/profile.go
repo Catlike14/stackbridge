@@ -4,6 +4,7 @@ package profile
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -66,8 +67,16 @@ type Profile struct {
 	Skills          []SkillLevel
 	Goal            Goal
 	DailyMinutes    int
-	CreatedAt       time.Time
+	// StudyTime is the daily study start as "HH:MM", 24 h. Empty means
+	// DefaultStudyTime.
+	StudyTime string
+	CreatedAt time.Time
 }
+
+// DefaultStudyTime is the study time of a profile that sets none.
+const DefaultStudyTime = "08:30"
+
+var studyTimeRE = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 
 // ErrInvalid is wrapped by every validation failure.
 var ErrInvalid = errors.New("profile: invalid")
@@ -100,6 +109,9 @@ func (p Profile) Validate(g *skillgraph.Graph) error {
 	}
 	if p.DailyMinutes < 5 || p.DailyMinutes > 240 {
 		return fmt.Errorf("%w: daily minutes %d out of range 5..240", ErrInvalid, p.DailyMinutes)
+	}
+	if p.StudyTime != "" && !studyTimeRE.MatchString(p.StudyTime) {
+		return fmt.Errorf("%w: study time %q is not HH:MM", ErrInvalid, p.StudyTime)
 	}
 	switch p.Goal.Kind {
 	case GoalRole, GoalProject, GoalStack:

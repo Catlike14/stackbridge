@@ -36,12 +36,13 @@ type profileDTO struct {
 	Skills          []skillLevelDTO `json:"skills"`
 	Goal            *goalDTO        `json:"goal,omitempty"`
 	DailyMinutes    int             `json:"daily_minutes"`
+	StudyTime       string          `json:"study_time,omitempty"`
 }
 
 func toProfileDTO(p profile.Profile) profileDTO {
 	d := profileDTO{
 		ID: p.ID, Name: p.Name, YearsExperience: p.YearsExperience, HomeSkillID: p.HomeSkillID,
-		DailyMinutes: p.DailyMinutes, Skills: []skillLevelDTO{},
+		DailyMinutes: p.DailyMinutes, StudyTime: p.StudyTime, Skills: []skillLevelDTO{},
 	}
 	for _, s := range p.Skills {
 		d.Skills = append(d.Skills, skillLevelDTO{SkillID: s.SkillID, Level: int(s.Level)})
@@ -56,7 +57,7 @@ func toProfileDTO(p profile.Profile) profileDTO {
 func (d profileDTO) profile(prev profile.Goal) profile.Profile {
 	p := profile.Profile{
 		Name: d.Name, YearsExperience: d.YearsExperience, HomeSkillID: d.HomeSkillID,
-		DailyMinutes: d.DailyMinutes, Goal: prev,
+		DailyMinutes: d.DailyMinutes, StudyTime: d.StudyTime, Goal: prev,
 	}
 	for _, s := range d.Skills {
 		p.Skills = append(p.Skills, profile.SkillLevel{SkillID: s.SkillID, Level: profile.Level(s.Level)})

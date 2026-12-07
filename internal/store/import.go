@@ -12,11 +12,13 @@ import (
 )
 
 // ImportProfile writes a whole profile in one transaction: the profile with
-// its skills, requirements, overrides, completions and, when np is not nil,
-// the path as version 1. On any error nothing is written. It sets p.ID and
-// p.CreatedAt and returns the new profile id.
+// its skills, requirements, overrides, completions, progress, the study log
+// and, when np is not nil, the path as version 1. On any error nothing is
+// written. It sets p.ID, p.CreatedAt and p.StudyTime and returns the new
+// profile id.
 func (s *Store) ImportProfile(ctx context.Context, p *profile.Profile, reqs []catalog.Requirement,
-	ov gap.Overrides, cs []path.Completion, np *path.Path) (int64, error) {
+	ov gap.Overrides, cs []path.Completion, np *path.Path,
+	prog []path.Progress, log []path.StudyEntry) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("importing profile: %w", err)
@@ -24,9 +26,9 @@ func (s *Store) ImportProfile(ctx context.Context, p *profile.Profile, reqs []ca
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO profiles (name, years_experience, home_skill_id, goal_kind, goal_text, daily_minutes, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.Name, p.YearsExperience, p.HomeSkillID, string(p.Goal.Kind), p.Goal.Text, p.DailyMinutes, fmtTime(now))
+		`INSERT INTO profiles (name, years_experience, home_skill_id, goal_kind, goal_text, daily_minutes, study_time, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.YearsExperience, p.HomeSkillID, string(p.Goal.Kind), p.Goal.Text, p.DailyMinutes, studyTime(p.StudyTime), fmtTime(now))
 	if err != nil {
 		return 0, fmt.Errorf("inserting profile: %w", err)
 	}
@@ -51,6 +53,20 @@ func (s *Store) ImportProfile(ctx context.Context, p *profile.Profile, reqs []ca
 			return 0, fmt.Errorf("inserting completion %q: %w", c.Key, writeErr(err))
 		}
 	}
+	for _, pr := range prog {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO step_progress (profile_id, step_key, minutes, parts, updated_at) VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT(profile_id, step_key) DO UPDATE SET
+			   minutes = excluded.minutes, parts = excluded.parts, updated_at = excluded.updated_at`,
+			id, pr.Key, pr.Minutes, pr.Parts, fmtTime(pr.At)); err != nil {
+			return 0, fmt.Errorf("inserting progress %q: %w", pr.Key, writeErr(err))
+		}
+	}
+	for _, e := range log {
+		if err := logStudy(ctx, tx, id, e); err != nil {
+			return 0, err
+		}
+	}
 	if np != nil {
 		np.ProfileID = id
 		if err := insertPath(ctx, tx, np, 0); err != nil {
@@ -60,7 +76,7 @@ func (s *Store) ImportProfile(ctx context.Context, p *profile.Profile, reqs []ca
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("importing profile: %w", err)
 	}
-	p.ID, p.CreatedAt = id, now
+	p.ID, p.CreatedAt, p.StudyTime = id, now, studyTime(p.StudyTime)
 	return id, nil
 }
 

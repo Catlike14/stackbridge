@@ -53,6 +53,9 @@ type Step struct {
 	StackSpecific   bool
 	Status          Status
 	DoneAt          time.Time
+	// DoneMinutes is the study time recorded on the step so far. It is not
+	// stored with the step; the store fills it from Progress.
+	DoneMinutes int
 }
 
 // Path is a stored version of a learning path.
@@ -70,6 +73,33 @@ type Completion struct {
 	Key    string
 	Status Status
 	At     time.Time
+}
+
+// Progress is the study time recorded on one step key. It is stored per
+// profile and key, so it survives new path versions.
+type Progress struct {
+	Key     string
+	Minutes int
+	Parts   int
+	At      time.Time
+}
+
+// StudyKind says what a study log entry records.
+type StudyKind string
+
+// Study log entry kinds.
+const (
+	StudyPart StudyKind = "part"
+	StudyDone StudyKind = "done"
+	StudySkip StudyKind = "skip"
+)
+
+// StudyEntry is one line of the study log.
+type StudyEntry struct {
+	Key     string
+	Kind    StudyKind
+	Minutes int
+	At      time.Time
 }
 
 // Adjustment changes how a step is taken.

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Catlike14/stackbridge/internal/path"
 	"github.com/Catlike14/stackbridge/internal/profile"
@@ -216,6 +217,31 @@ func TestImportRejects(t *testing.T) {
 				e.Overrides.Remove[i] = skDocker
 			}
 		}},
+		{"too many progress", func(e *Export) {
+			e.Progress = nil
+			for i := 0; i <= maxProgress; i++ {
+				e.Progress = append(e.Progress, ExportProgress{Key: fmt.Sprintf("k%d", i), Minutes: 5, Parts: 1})
+			}
+		}},
+		{"too many study log", func(e *Export) {
+			e.StudyLog = make([]ExportStudyEntry, maxStudyLog+1)
+			for i := range e.StudyLog {
+				e.StudyLog[i] = ExportStudyEntry{Key: "k", Kind: path.StudyPart, Minutes: 5}
+			}
+		}},
+		{"unknown study kind", func(e *Export) {
+			e.StudyLog = []ExportStudyEntry{{Key: "k", Kind: "nap", Minutes: 5}}
+		}},
+		{"negative study minutes", func(e *Export) {
+			e.StudyLog = []ExportStudyEntry{{Key: "k", Kind: path.StudyPart, Minutes: -5}}
+		}},
+		{"negative progress minutes", func(e *Export) {
+			e.Progress = []ExportProgress{{Key: "k", Minutes: -5, Parts: 1}}
+		}},
+		{"duplicate progress key", func(e *Export) {
+			e.Progress = []ExportProgress{{Key: "k", Minutes: 5, Parts: 1}, {Key: "k", Minutes: 5, Parts: 1}}
+		}},
+		{"bad study time", func(e *Export) { e.Profile.StudyTime = "25:00" }},
 		{"too many completions", func(e *Export) {
 			e.Completions = nil
 			for i := 0; i <= maxListLen; i++ {
@@ -380,5 +406,88 @@ func TestImportAcceptsGeneratedKeyFormats(t *testing.T) {
 		ExportCompletion{Key: "gen-5-0a1b2c3d", Status: path.Skipped})
 	if _, err := s.Import(ctx, e); err != nil {
 		t.Fatalf("Import: %v", err)
+	}
+}
+
+func TestExportImportProgressAndLog(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	id := seededProfile(t, s)
+	if err := s.Store.SetCompletion(ctx, id, path.Completion{Key: "k-prog", Status: path.Todo}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 3, 4, 7, 30, 0, 0, time.UTC)
+	if _, err := s.Store.AddProgress(ctx, id, "k-prog", 20, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.AddProgress(ctx, id, "k-prog", 25, at); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []path.StudyEntry{
+		{Key: "k-prog", Kind: path.StudyPart, Minutes: 20, At: at},
+		{Key: "k-prog", Kind: path.StudySkip, Minutes: 0, At: at.Add(time.Hour)},
+	} {
+		if err := s.Store.LogStudy(ctx, id, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.StudyTime = "06:15"
+	if err := s.UpdateProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.Export(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "calendar") {
+		t.Errorf("export mentions the calendar token: %s", raw)
+	}
+	var back Export
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	newID, err := s.Import(ctx, back)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Export(ctx, newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile.StudyTime != "06:15" {
+		t.Errorf("study time = %q, want 06:15", got.Profile.StudyTime)
+	}
+	if !reflect.DeepEqual(got.Progress, e.Progress) || len(got.Progress) != 1 || got.Progress[0].Minutes != 45 || got.Progress[0].Parts != 2 {
+		t.Errorf("progress = %+v, want %+v", got.Progress, e.Progress)
+	}
+	if !reflect.DeepEqual(got.StudyLog, e.StudyLog) || len(got.StudyLog) != 2 {
+		t.Errorf("study log = %+v, want %+v", got.StudyLog, e.StudyLog)
+	}
+}
+
+func TestImportWithoutJourneyFields(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	id := seededProfile(t, s)
+	e, err := s.Export(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Progress, e.StudyLog, e.Profile.StudyTime = nil, nil, ""
+	newID, err := s.Import(ctx, e)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	p, err := s.Store.Profile(ctx, newID)
+	if err != nil || p.StudyTime != profile.DefaultStudyTime {
+		t.Errorf("study time = %q, %v, want %q", p.StudyTime, err, profile.DefaultStudyTime)
 	}
 }
