@@ -1,0 +1,313 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type stubCompleter struct {
+	name  string
+	fn    func(ctx context.Context, req Request) (json.RawMessage, error)
+	mu    sync.Mutex
+	calls int
+}
+
+func (s *stubCompleter) Name() string { return s.name }
+
+func (s *stubCompleter) Complete(ctx context.Context, req Request) (json.RawMessage, error) {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	return s.fn(ctx, req)
+}
+
+func (s *stubCompleter) Calls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func okStub(name, out string) *stubCompleter {
+	return &stubCompleter{name: name, fn: func(context.Context, Request) (json.RawMessage, error) {
+		return json.RawMessage(out), nil
+	}}
+}
+
+type memRecorder struct {
+	mu   sync.Mutex
+	runs []Run
+	err  error
+}
+
+func (m *memRecorder) RecordRun(_ context.Context, r Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs = append(m.runs, r)
+	return m.err
+}
+
+func (m *memRecorder) Runs() []Run {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Run(nil), m.runs...)
+}
+
+func newChain(rec Recorder, ps ...Completer) *Chain {
+	return &Chain{
+		Providers:      ps,
+		AttemptTimeout: time.Second,
+		Deadline:       5 * time.Second,
+		Recorder:       rec,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+func needsOK(raw json.RawMessage) error {
+	var v struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil || !v.OK {
+		return errors.New("missing ok")
+	}
+	return nil
+}
+
+func TestChainFirstOK(t *testing.T) {
+	rec := &memRecorder{}
+	a := okStub("a", `{"ok":true}`)
+	b := okStub("b", `{"ok":true}`)
+	res, err := newChain(rec, a, b).Do(context.Background(), Request{Feature: "goal"}, needsOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Provider != "a" || b.Calls() != 0 {
+		t.Fatalf("provider=%q b.calls=%d", res.Provider, b.Calls())
+	}
+	runs := rec.Runs()
+	if len(runs) != 1 || runs[0].Outcome != OK || runs[0].Feature != "goal" || runs[0].Provider != "a" || runs[0].At.IsZero() {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestChainFallsBackOnInvalid(t *testing.T) {
+	rec := &memRecorder{}
+	a := okStub("a", `{"x":1}`)
+	b := okStub("b", `{"ok":true}`)
+	res, err := newChain(rec, a, b).Do(context.Background(), Request{Feature: "f"}, needsOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Provider != "b" || a.Calls() != 1 {
+		t.Fatalf("provider=%q a.calls=%d (invalid must not retry)", res.Provider, a.Calls())
+	}
+	runs := rec.Runs()
+	if len(runs) != 2 || runs[0].Outcome != Invalid || runs[0].ErrorClass != "invalid_output" || runs[1].Outcome != OK {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestChainInvalidJSONSyntax(t *testing.T) {
+	rec := &memRecorder{}
+	a := okStub("a", `{"oops":`)
+	_, err := newChain(rec, a).Do(context.Background(), Request{}, nil)
+	if !errors.Is(err, ErrInvalidOutput) {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.HasPrefix(err.Error(), "agent: all providers failed: ") {
+		t.Fatalf("message = %q", err)
+	}
+}
+
+func TestChainRetryThenOK(t *testing.T) {
+	rec := &memRecorder{}
+	n := 0
+	a := &stubCompleter{name: "a", fn: func(context.Context, Request) (json.RawMessage, error) {
+		n++
+		if n == 1 {
+			return nil, errors.New("boom")
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}}
+	b := okStub("b", `{"ok":true}`)
+	res, err := newChain(rec, a, b).Do(context.Background(), Request{}, needsOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := rec.Runs()
+	if res.Provider != "a" || len(runs) != 2 || runs[0].Outcome != Failed || runs[0].ErrorClass != "error" || runs[1].Outcome != OK {
+		t.Fatalf("res=%+v runs=%+v", res, runs)
+	}
+}
+
+func TestChainRetriesOnlyOncePerProvider(t *testing.T) {
+	a := &stubCompleter{name: "a", fn: func(context.Context, Request) (json.RawMessage, error) {
+		return nil, ErrUnavailable
+	}}
+	rec := &memRecorder{}
+	_, err := newChain(rec, a).Do(context.Background(), Request{}, nil)
+	if !errors.Is(err, ErrUnavailable) || a.Calls() != 2 {
+		t.Fatalf("err=%v calls=%d", err, a.Calls())
+	}
+	if rs := rec.Runs(); rs[0].ErrorClass != "unavailable" {
+		t.Fatalf("runs = %+v", rs)
+	}
+}
+
+func blocking(name string) *stubCompleter {
+	return &stubCompleter{name: name, fn: func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+}
+
+func TestChainTimeout(t *testing.T) {
+	rec := &memRecorder{}
+	c := newChain(rec, blocking("a"))
+	c.AttemptTimeout = 50 * time.Millisecond
+	_, err := c.Do(context.Background(), Request{}, nil)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+	runs := rec.Runs()
+	if len(runs) != 2 || runs[0].Outcome != TimedOut || runs[0].ErrorClass != "timeout" || runs[0].Latency <= 0 {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestChainOverallDeadlineStopsRetries(t *testing.T) {
+	a := blocking("a")
+	c := newChain(nil, a, okStub("b", `{}`))
+	c.AttemptTimeout = time.Second
+	c.Deadline = 50 * time.Millisecond
+	_, err := c.Do(context.Background(), Request{}, nil)
+	if !errors.Is(err, ErrTimeout) || a.Calls() != 1 {
+		t.Fatalf("err=%v calls=%d", err, a.Calls())
+	}
+}
+
+func TestChainNoProvider(t *testing.T) {
+	_, err := newChain(nil).Do(context.Background(), Request{}, nil)
+	if !errors.Is(err, ErrNoProvider) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestChainFaultGarbage(t *testing.T) {
+	rec := &memRecorder{}
+	a := okStub("a", `{"ok":true}`)
+	c := newChain(rec, a)
+	c.Faults = &FaultSwitch{}
+	c.Faults.Set(FaultGarbage)
+	_, err := c.Do(context.Background(), Request{}, needsOK)
+	if !errors.Is(err, ErrInvalidOutput) || a.Calls() != 0 {
+		t.Fatalf("err=%v calls=%d", err, a.Calls())
+	}
+	runs := rec.Runs()
+	if len(runs) != 1 || runs[0].Outcome != Invalid || runs[0].Provider != "a+fault:garbage" {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestChainFaultError(t *testing.T) {
+	rec := &memRecorder{}
+	a := okStub("a", `{"ok":true}`)
+	c := newChain(rec, a)
+	c.Faults = &FaultSwitch{}
+	c.Faults.Set(FaultError)
+	_, err := c.Do(context.Background(), Request{}, nil)
+	if !errors.Is(err, ErrUnavailable) || a.Calls() != 0 {
+		t.Fatalf("err=%v calls=%d", err, a.Calls())
+	}
+	if rs := rec.Runs(); len(rs) != 2 || rs[0].Provider != "a+fault:error" {
+		t.Fatalf("runs = %+v", rs)
+	}
+}
+
+func TestChainFaultTimeout(t *testing.T) {
+	rec := &memRecorder{}
+	a := okStub("a", `{"ok":true}`)
+	c := newChain(rec, a)
+	c.AttemptTimeout = 40 * time.Millisecond
+	c.Faults = &FaultSwitch{}
+	c.Faults.Set(FaultTimeout)
+	_, err := c.Do(context.Background(), Request{}, nil)
+	if !errors.Is(err, ErrTimeout) || a.Calls() != 0 {
+		t.Fatalf("err=%v calls=%d", err, a.Calls())
+	}
+}
+
+func TestChainHonoursParentCancel(t *testing.T) {
+	rec := &memRecorder{}
+	a := blocking("a")
+	b := okStub("b", `{"ok":true}`)
+	c := newChain(rec, a, b)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, err := c.Do(ctx, Request{}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if b.Calls() != 0 || a.Calls() != 1 || time.Since(start) > time.Second {
+		t.Fatalf("a=%d b=%d elapsed=%v", a.Calls(), b.Calls(), time.Since(start))
+	}
+}
+
+func TestChainRecorderErrorDoesNotFailCall(t *testing.T) {
+	rec := &memRecorder{err: errors.New("db down")}
+	res, err := newChain(rec, okStub("a", `{"ok":true}`)).Do(context.Background(), Request{}, needsOK)
+	if err != nil || res.Provider != "a" {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+func TestDetailTruncatedRuneSafe(t *testing.T) {
+	rec := &memRecorder{}
+	a := &stubCompleter{name: "a", fn: func(context.Context, Request) (json.RawMessage, error) {
+		return nil, errors.New(strings.Repeat("é", 500))
+	}}
+	_, _ = newChain(rec, a).Do(context.Background(), Request{}, nil)
+	d := rec.Runs()[0].Detail
+	if n := len([]rune(d)); n != 200 {
+		t.Fatalf("detail runes = %d", n)
+	}
+}
+
+func TestFaultSwitchNilSafeAndConcurrent(t *testing.T) {
+	var nilSwitch *FaultSwitch
+	if nilSwitch.Mode() != NoFault {
+		t.Fatal("nil Mode must be NoFault")
+	}
+	nilSwitch.Set(FaultError) // must not panic
+	f := &FaultSwitch{}
+	if f.Mode() != NoFault {
+		t.Fatal("zero value must be NoFault")
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				f.Set(FaultGarbage)
+				_ = f.Mode()
+				f.Set(NoFault)
+			}
+		}()
+	}
+	wg.Wait()
+	f.Set(FaultTimeout)
+	if f.Mode() != FaultTimeout {
+		t.Fatal("Set/Mode mismatch")
+	}
+}

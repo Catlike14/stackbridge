@@ -1,0 +1,35 @@
+// Package agent runs LLM calls through an ordered chain of providers with
+// timeouts, output validation, one retry, fault injection and a run log.
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+)
+
+// Request is one structured-output completion request.
+type Request struct {
+	Feature string
+	System  string
+	Prompt  string
+	// Schema is the JSON schema the output must follow.
+	Schema json.RawMessage
+}
+
+// Completer is an LLM backend that returns JSON for a Request.
+type Completer interface {
+	Name() string
+	Complete(ctx context.Context, req Request) (json.RawMessage, error)
+}
+
+var (
+	// ErrTimeout means an attempt or the whole call ran out of time.
+	ErrTimeout = errors.New("agent: timeout")
+	// ErrUnavailable means the provider could not be reached or failed to run.
+	ErrUnavailable = errors.New("agent: provider unavailable")
+	// ErrInvalidOutput means the provider answered with unusable output.
+	ErrInvalidOutput = errors.New("agent: invalid output")
+	// ErrNoProvider means the chain has no providers configured.
+	ErrNoProvider = errors.New("agent: no provider configured")
+)
