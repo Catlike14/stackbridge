@@ -137,7 +137,7 @@ everything it doesn't change.
    `Service.now(ctx)` and its location. Activity at 23:59 and 00:01 counts as two days, and
    advancing the demo clock moves the streak. Owned by Tasks 4 and 5.
 3. **The public calendar route.**
-   - A missing, malformed or rotated token, or a deleted profile, returns 404 with the same body.
+   - A rotated token, an unknown well-formed token or a deleted profile returns 404 with the same body; a malformed path is treated like any protected path (login redirect when a password is set).
    - Only the exact pattern `/calendar/{token}.ics` skips auth.
    - Owned by Task 3.
 4. **Job lifecycle.**
