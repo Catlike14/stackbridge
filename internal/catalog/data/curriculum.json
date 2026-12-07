@@ -1,0 +1,409 @@
+[
+  {
+    "key": "go-toolchain-modules",
+    "skill_id": 52,
+    "title": "Toolchain and modules",
+    "level": 1,
+    "minutes": 30,
+    "requires": [],
+    "stack_specific": false,
+    "resource": "https://go.dev/doc/tutorial/create-module"
+  },
+  {
+    "key": "go-types-zero-values",
+    "skill_id": 52,
+    "title": "Basic types and zero values",
+    "level": 1,
+    "minutes": 25,
+    "requires": [
+      "go-toolchain-modules"
+    ],
+    "stack_specific": true,
+    "resource": "https://go.dev/tour/basics/12"
+  },
+  {
+    "key": "go-slices-maps",
+    "skill_id": 52,
+    "title": "Slices and maps",
+    "level": 2,
+    "minutes": 30,
+    "requires": [
+      "go-types-zero-values"
+    ],
+    "stack_specific": false,
+    "resource": "https://go.dev/tour/moretypes/7"
+  },
+  {
+    "key": "go-structs-methods",
+    "skill_id": 52,
+    "title": "Structs and methods",
+    "level": 2,
+    "minutes": 40,
+    "requires": [
+      "go-types-zero-values"
+    ],
+    "stack_specific": false,
+    "resource": "https://go.dev/tour/methods/1"
+  },
+  {
+    "key": "go-packages",
+    "skill_id": 52,
+    "title": "Packages and visibility",
+    "level": 2,
+    "minutes": 30,
+    "requires": [
+      "go-toolchain-modules",
+      "go-structs-methods"
+    ],
+    "stack_specific": false,
+    "resource": "https://go.dev/doc/modules/layout"
+  },
+  {
+    "key": "go-interfaces",
+    "skill_id": 52,
+    "title": "Interfaces (implicit)",
+    "level": 3,
+    "minutes": 40,
+    "requires": [
+      "go-structs-methods"
+    ],
+    "stack_specific": true,
+    "resource": "https://go.dev/tour/methods/9"
+  },
+  {
+    "key": "go-errors",
+    "skill_id": 52,
+    "title": "Errors as values",
+    "level": 3,
+    "minutes": 35,
+    "requires": [
+      "go-interfaces"
+    ],
+    "stack_specific": true,
+    "resource": "https://go.dev/blog/error-handling-and-go"
+  },
+  {
+    "key": "go-testing",
+    "skill_id": 52,
+    "title": "Testing (table-driven)",
+    "level": 3,
+    "minutes": 45,
+    "requires": [
+      "go-packages",
+      "go-errors"
+    ],
+    "stack_specific": false,
+    "resource": "https://go.dev/wiki/TableDrivenTests"
+  },
+  {
+    "key": "go-goroutines-channels",
+    "skill_id": 52,
+    "title": "Goroutines and channels",
+    "level": 3,
+    "minutes": 60,
+    "requires": [
+      "go-structs-methods"
+    ],
+    "stack_specific": true,
+    "resource": "https://go.dev/tour/concurrency/1"
+  },
+  {
+    "key": "go-net-http",
+    "skill_id": 52,
+    "title": "HTTP servers with net/http",
+    "level": 3,
+    "minutes": 60,
+    "requires": [
+      "go-interfaces",
+      "go-errors",
+      "rest-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://pkg.go.dev/net/http"
+  },
+  {
+    "key": "go-database-sql",
+    "skill_id": 52,
+    "title": "Database access with database/sql",
+    "level": 3,
+    "minutes": 60,
+    "requires": [
+      "go-errors",
+      "sql-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://go.dev/doc/tutorial/database-access"
+  },
+  {
+    "key": "go-context",
+    "skill_id": 52,
+    "title": "Context: cancellation and deadlines",
+    "level": 4,
+    "minutes": 40,
+    "requires": [
+      "go-goroutines-channels"
+    ],
+    "stack_specific": true,
+    "resource": "https://pkg.go.dev/context"
+  },
+  {
+    "key": "go-generics",
+    "skill_id": 52,
+    "title": "Generics",
+    "level": 4,
+    "minutes": 45,
+    "requires": [
+      "go-interfaces",
+      "go-slices-maps"
+    ],
+    "stack_specific": false,
+    "resource": "https://go.dev/doc/tutorial/generics"
+  },
+  {
+    "key": "go-profiling",
+    "skill_id": 52,
+    "title": "Profiling with pprof",
+    "level": 4,
+    "minutes": 60,
+    "requires": [
+      "go-testing",
+      "go-goroutines-channels"
+    ],
+    "stack_specific": false,
+    "resource": "https://go.dev/blog/pprof"
+  },
+  {
+    "key": "rest-basics",
+    "skill_id": 377,
+    "title": "Resources and HTTP methods",
+    "level": 1,
+    "minutes": 30,
+    "requires": [],
+    "stack_specific": false,
+    "resource": "https://www.rfc-editor.org/rfc/rfc9110#name-methods"
+  },
+  {
+    "key": "rest-status-errors",
+    "skill_id": 377,
+    "title": "Status codes and error responses",
+    "level": 2,
+    "minutes": 30,
+    "requires": [
+      "rest-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://www.rfc-editor.org/rfc/rfc9457"
+  },
+  {
+    "key": "rest-pagination",
+    "skill_id": 377,
+    "title": "Pagination and links",
+    "level": 3,
+    "minutes": 30,
+    "requires": [
+      "rest-status-errors"
+    ],
+    "stack_specific": false,
+    "resource": "https://www.rfc-editor.org/rfc/rfc8288"
+  },
+  {
+    "key": "rest-auth",
+    "skill_id": 377,
+    "title": "Bearer authentication and idempotency",
+    "level": 3,
+    "minutes": 40,
+    "requires": [
+      "rest-status-errors"
+    ],
+    "stack_specific": false,
+    "resource": "https://www.rfc-editor.org/rfc/rfc6750"
+  },
+  {
+    "key": "sql-basics",
+    "skill_id": 92,
+    "title": "Querying with SELECT",
+    "level": 1,
+    "minutes": 45,
+    "requires": [],
+    "stack_specific": false,
+    "resource": "https://www.postgresql.org/docs/current/tutorial-sql.html"
+  },
+  {
+    "key": "sql-joins",
+    "skill_id": 92,
+    "title": "Joins and aggregates",
+    "level": 2,
+    "minutes": 45,
+    "requires": [
+      "sql-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://www.postgresql.org/docs/current/tutorial-join.html"
+  },
+  {
+    "key": "sql-transactions",
+    "skill_id": 92,
+    "title": "Transactions",
+    "level": 3,
+    "minutes": 40,
+    "requires": [
+      "sql-joins"
+    ],
+    "stack_specific": false,
+    "resource": "https://www.postgresql.org/docs/current/tutorial-transactions.html"
+  },
+  {
+    "key": "pg-psql-setup",
+    "skill_id": 14,
+    "title": "Installing PostgreSQL and using psql",
+    "level": 1,
+    "minutes": 30,
+    "requires": [],
+    "stack_specific": false,
+    "resource": "https://www.postgresql.org/docs/current/tutorial-start.html"
+  },
+  {
+    "key": "pg-types-constraints",
+    "skill_id": 14,
+    "title": "Data types and constraints",
+    "level": 2,
+    "minutes": 40,
+    "requires": [
+      "pg-psql-setup",
+      "sql-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://www.postgresql.org/docs/current/datatype.html"
+  },
+  {
+    "key": "pg-indexes-explain",
+    "skill_id": 14,
+    "title": "Indexes and EXPLAIN",
+    "level": 3,
+    "minutes": 60,
+    "requires": [
+      "pg-types-constraints"
+    ],
+    "stack_specific": false,
+    "resource": "https://www.postgresql.org/docs/current/using-explain.html"
+  },
+  {
+    "key": "docker-containers-basics",
+    "skill_id": 13,
+    "title": "Containers and the Docker CLI",
+    "level": 1,
+    "minutes": 30,
+    "requires": [],
+    "stack_specific": false,
+    "resource": "https://docs.docker.com/get-started/"
+  },
+  {
+    "key": "docker-dockerfile",
+    "skill_id": 13,
+    "title": "Images and Dockerfiles",
+    "level": 2,
+    "minutes": 45,
+    "requires": [
+      "docker-containers-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://docs.docker.com/build/concepts/dockerfile/"
+  },
+  {
+    "key": "docker-compose",
+    "skill_id": 13,
+    "title": "Multi-container apps with Compose",
+    "level": 2,
+    "minutes": 40,
+    "requires": [
+      "docker-containers-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://docs.docker.com/compose/"
+  },
+  {
+    "key": "docker-multistage",
+    "skill_id": 13,
+    "title": "Multi-stage builds",
+    "level": 3,
+    "minutes": 30,
+    "requires": [
+      "docker-dockerfile"
+    ],
+    "stack_specific": false,
+    "resource": "https://docs.docker.com/build/building/multi-stage/"
+  },
+  {
+    "key": "ms-service-boundaries",
+    "skill_id": 71,
+    "title": "Service boundaries and decomposition",
+    "level": 2,
+    "minutes": 60,
+    "requires": [
+      "rest-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://microservices.io/patterns/microservices.html"
+  },
+  {
+    "key": "ms-messaging",
+    "skill_id": 71,
+    "title": "Synchronous and asynchronous communication",
+    "level": 3,
+    "minutes": 60,
+    "requires": [
+      "ms-service-boundaries",
+      "rest-status-errors"
+    ],
+    "stack_specific": false,
+    "resource": "https://www.rabbitmq.com/tutorials"
+  },
+  {
+    "key": "ms-resilience-observability",
+    "skill_id": 71,
+    "title": "Resilience and observability",
+    "level": 3,
+    "minutes": 75,
+    "requires": [
+      "ms-messaging"
+    ],
+    "stack_specific": false,
+    "resource": "https://opentelemetry.io/docs/concepts/observability-primer/"
+  },
+  {
+    "key": "k8s-pods-deployments",
+    "skill_id": 88,
+    "title": "Pods and Deployments",
+    "level": 2,
+    "minutes": 60,
+    "requires": [
+      "docker-containers-basics"
+    ],
+    "stack_specific": false,
+    "resource": "https://kubernetes.io/docs/concepts/workloads/pods/"
+  },
+  {
+    "key": "k8s-services",
+    "skill_id": 88,
+    "title": "Services and networking",
+    "level": 2,
+    "minutes": 60,
+    "requires": [
+      "k8s-pods-deployments"
+    ],
+    "stack_specific": false,
+    "resource": "https://kubernetes.io/docs/concepts/services-networking/service/"
+  },
+  {
+    "key": "k8s-config-probes",
+    "skill_id": 88,
+    "title": "Configuration and health probes",
+    "level": 3,
+    "minutes": 90,
+    "requires": [
+      "k8s-pods-deployments"
+    ],
+    "stack_specific": false,
+    "resource": "https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/"
+  }
+]

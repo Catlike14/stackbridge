@@ -1,0 +1,239 @@
+[
+  {
+    "id": "go-backend",
+    "title": "Go backend developer",
+    "kind": "stack",
+    "keywords": [
+      "go",
+      "golang",
+      "backend",
+      "server",
+      "api",
+      "microservice"
+    ],
+    "requires": [
+      {
+        "skill_id": 52,
+        "level": 4
+      },
+      {
+        "skill_id": 377,
+        "level": 3
+      },
+      {
+        "skill_id": 92,
+        "level": 3
+      },
+      {
+        "skill_id": 14,
+        "level": 3
+      },
+      {
+        "skill_id": 13,
+        "level": 3
+      },
+      {
+        "skill_id": 233,
+        "level": 3
+      },
+      {
+        "skill_id": 204,
+        "level": 2
+      }
+    ]
+  },
+  {
+    "id": "go-microservices",
+    "title": "Go microservices engineer",
+    "kind": "role",
+    "keywords": [
+      "microservices",
+      "services",
+      "distributed",
+      "go",
+      "golang",
+      "rabbitmq",
+      "kubernetes"
+    ],
+    "requires": [
+      {
+        "skill_id": 52,
+        "level": 4
+      },
+      {
+        "skill_id": 71,
+        "level": 3
+      },
+      {
+        "skill_id": 13,
+        "level": 3
+      },
+      {
+        "skill_id": 88,
+        "level": 2
+      },
+      {
+        "skill_id": 238,
+        "level": 2
+      },
+      {
+        "skill_id": 377,
+        "level": 3
+      }
+    ]
+  },
+  {
+    "id": "rest-api-project",
+    "title": "Build a REST API in Go",
+    "kind": "project",
+    "keywords": [
+      "rest",
+      "api",
+      "project",
+      "build",
+      "endpoints",
+      "json",
+      "jwt"
+    ],
+    "requires": [
+      {
+        "skill_id": 52,
+        "level": 3
+      },
+      {
+        "skill_id": 377,
+        "level": 3
+      },
+      {
+        "skill_id": 256,
+        "level": 3
+      },
+      {
+        "skill_id": 277,
+        "level": 2
+      },
+      {
+        "skill_id": 1203,
+        "level": 2
+      }
+    ]
+  },
+  {
+    "id": "devops-engineer",
+    "title": "DevOps engineer",
+    "kind": "role",
+    "keywords": [
+      "devops",
+      "infrastructure",
+      "sre",
+      "terraform",
+      "docker",
+      "kubernetes",
+      "aws",
+      "pipelines",
+      "ci"
+    ],
+    "requires": [
+      {
+        "skill_id": 204,
+        "level": 4
+      },
+      {
+        "skill_id": 97,
+        "level": 3
+      },
+      {
+        "skill_id": 13,
+        "level": 4
+      },
+      {
+        "skill_id": 88,
+        "level": 3
+      },
+      {
+        "skill_id": 152,
+        "level": 3
+      },
+      {
+        "skill_id": 1183,
+        "level": 3
+      },
+      {
+        "skill_id": 17,
+        "level": 3
+      }
+    ]
+  },
+  {
+    "id": "ai-engineer",
+    "title": "AI engineer",
+    "kind": "role",
+    "keywords": [
+      "ai",
+      "llm",
+      "machine",
+      "rag",
+      "prompt",
+      "openai",
+      "langchain",
+      "agents",
+      "genai"
+    ],
+    "requires": [
+      {
+        "skill_id": 75,
+        "level": 3
+      },
+      {
+        "skill_id": 559,
+        "level": 3
+      },
+      {
+        "skill_id": 558,
+        "level": 3
+      },
+      {
+        "skill_id": 1319,
+        "level": 3
+      },
+      {
+        "skill_id": 612,
+        "level": 2
+      },
+      {
+        "skill_id": 1574,
+        "level": 3
+      }
+    ]
+  },
+  {
+    "id": "kotlin-android",
+    "title": "Kotlin Android developer",
+    "kind": "stack",
+    "keywords": [
+      "kotlin",
+      "android",
+      "mobile",
+      "app",
+      "apps"
+    ],
+    "requires": [
+      {
+        "skill_id": 124,
+        "level": 4
+      },
+      {
+        "skill_id": 110,
+        "level": 3
+      },
+      {
+        "skill_id": 233,
+        "level": 3
+      },
+      {
+        "skill_id": 377,
+        "level": 2
+      }
+    ]
+  }
+]

@@ -1,0 +1,156 @@
+[
+  {
+    "from_skill_id": 1,
+    "topic_key": "go-packages",
+    "mode": "shorten",
+    "minutes": 15,
+    "reason": "Composer namespaces map to Go packages and modules"
+  },
+  {
+    "from_skill_id": 1,
+    "topic_key": "rest-basics",
+    "mode": "skip",
+    "minutes": 0,
+    "reason": "You build REST endpoints in Laravel daily"
+  },
+  {
+    "from_skill_id": 1,
+    "topic_key": "rest-status-errors",
+    "mode": "shorten",
+    "minutes": 15,
+    "reason": "Laravel responses already use HTTP status codes and error bodies"
+  },
+  {
+    "from_skill_id": 1,
+    "topic_key": "sql-basics",
+    "mode": "skip",
+    "minutes": 0,
+    "reason": "Eloquent and raw PHP queries rely on SQL every day"
+  },
+  {
+    "from_skill_id": 1,
+    "topic_key": "go-structs-methods",
+    "mode": "shorten",
+    "minutes": 25,
+    "reason": "PHP classes and methods map closely to structs with methods"
+  },
+  {
+    "from_skill_id": 1,
+    "topic_key": "go-testing",
+    "mode": "shorten",
+    "minutes": 30,
+    "reason": "PHPUnit data providers are the same idea as table-driven tests"
+  },
+  {
+    "from_skill_id": 1,
+    "topic_key": "go-net-http",
+    "mode": "shorten",
+    "minutes": 40,
+    "reason": "Laravel routing and middleware parallel handlers and middleware in net/http"
+  },
+  {
+    "from_skill_id": 26,
+    "topic_key": "go-generics",
+    "mode": "shorten",
+    "minutes": 25,
+    "reason": "TypeScript generics carry over to type parameters"
+  },
+  {
+    "from_skill_id": 26,
+    "topic_key": "rest-basics",
+    "mode": "skip",
+    "minutes": 0,
+    "reason": "You consume and build REST APIs in Node or the browser"
+  },
+  {
+    "from_skill_id": 26,
+    "topic_key": "go-structs-methods",
+    "mode": "shorten",
+    "minutes": 25,
+    "reason": "TypeScript classes and interfaces map to structs and methods"
+  },
+  {
+    "from_skill_id": 26,
+    "topic_key": "go-net-http",
+    "mode": "shorten",
+    "minutes": 40,
+    "reason": "Express-style handlers and middleware parallel net/http"
+  },
+  {
+    "from_skill_id": 7,
+    "topic_key": "rest-basics",
+    "mode": "skip",
+    "minutes": 0,
+    "reason": "fetch and Express work already use HTTP methods and resources"
+  },
+  {
+    "from_skill_id": 7,
+    "topic_key": "go-slices-maps",
+    "mode": "shorten",
+    "minutes": 15,
+    "reason": "JavaScript arrays and objects map to slices and maps"
+  },
+  {
+    "from_skill_id": 75,
+    "topic_key": "go-testing",
+    "mode": "shorten",
+    "minutes": 30,
+    "reason": "pytest parametrization parallels table-driven tests"
+  },
+  {
+    "from_skill_id": 75,
+    "topic_key": "sql-basics",
+    "mode": "skip",
+    "minutes": 0,
+    "reason": "You query databases from Python regularly"
+  },
+  {
+    "from_skill_id": 75,
+    "topic_key": "go-slices-maps",
+    "mode": "shorten",
+    "minutes": 15,
+    "reason": "Python lists and dicts map to slices and maps"
+  },
+  {
+    "from_skill_id": 75,
+    "topic_key": "rest-status-errors",
+    "mode": "shorten",
+    "minutes": 15,
+    "reason": "Flask and FastAPI use the same status codes and error conventions"
+  },
+  {
+    "from_skill_id": 56,
+    "topic_key": "go-structs-methods",
+    "mode": "shorten",
+    "minutes": 25,
+    "reason": "Java classes and methods map to structs with methods"
+  },
+  {
+    "from_skill_id": 56,
+    "topic_key": "go-database-sql",
+    "mode": "shorten",
+    "minutes": 40,
+    "reason": "JDBC and database/sql share the same connection and statement model"
+  },
+  {
+    "from_skill_id": 56,
+    "topic_key": "go-testing",
+    "mode": "shorten",
+    "minutes": 30,
+    "reason": "JUnit parameterized tests parallel table-driven tests"
+  },
+  {
+    "from_skill_id": 56,
+    "topic_key": "go-generics",
+    "mode": "shorten",
+    "minutes": 25,
+    "reason": "Java generics carry over to type parameters"
+  },
+  {
+    "from_skill_id": 56,
+    "topic_key": "rest-basics",
+    "mode": "skip",
+    "minutes": 0,
+    "reason": "You build REST services with Spring or Jakarta"
+  }
+]
