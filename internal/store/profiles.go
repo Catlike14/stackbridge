@@ -52,7 +52,9 @@ func insertSkills(ctx context.Context, tx *sql.Tx, id int64, skills []profile.Sk
 	return nil
 }
 
-// UpdateProfile replaces the stored fields and skills of p.ID.
+// UpdateProfile replaces the stored name, experience, home skill, daily
+// minutes and skills of p.ID. The goal is not touched: use SetGoal, so a
+// profile edit cannot undo a goal change made meanwhile.
 func (s *Store) UpdateProfile(ctx context.Context, p profile.Profile) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -61,8 +63,8 @@ func (s *Store) UpdateProfile(ctx context.Context, p profile.Profile) error {
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE profiles SET name = ?, years_experience = ?, home_skill_id = ?,
-		 goal_kind = ?, goal_text = ?, daily_minutes = ? WHERE id = ?`,
-		p.Name, p.YearsExperience, p.HomeSkillID, string(p.Goal.Kind), p.Goal.Text, p.DailyMinutes, p.ID)
+		 daily_minutes = ? WHERE id = ?`,
+		p.Name, p.YearsExperience, p.HomeSkillID, p.DailyMinutes, p.ID)
 	if err != nil {
 		return fmt.Errorf("updating profile: %w", err)
 	}
@@ -188,6 +190,44 @@ func (s *Store) SetRequirements(ctx context.Context, profileID int64, rs []catal
 		return fmt.Errorf("setting requirements: %w", err)
 	}
 	defer tx.Rollback()
+	if err := replaceRequirements(ctx, tx, profileID, rs); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("setting requirements: %w", err)
+	}
+	return nil
+}
+
+// SetGoal stores the goal of a profile and replaces its requirements in one
+// transaction. Other profile fields, such as skills, are not touched. It
+// returns ErrNotFound for an unknown profile.
+func (s *Store) SetGoal(ctx context.Context, profileID int64, g profile.Goal, rs []catalog.Requirement) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("setting goal: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE profiles SET goal_kind = ?, goal_text = ? WHERE id = ?`, string(g.Kind), g.Text, profileID)
+	if err != nil {
+		return fmt.Errorf("setting goal: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("setting goal: %w", err)
+	} else if n == 0 {
+		return fmt.Errorf("setting goal of profile %d: %w", profileID, ErrNotFound)
+	}
+	if err := replaceRequirements(ctx, tx, profileID, rs); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("setting goal: %w", err)
+	}
+	return nil
+}
+
+func replaceRequirements(ctx context.Context, tx *sql.Tx, profileID int64, rs []catalog.Requirement) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM requirements WHERE profile_id = ?`, profileID); err != nil {
 		return fmt.Errorf("clearing requirements: %w", err)
 	}
@@ -197,9 +237,6 @@ func (s *Store) SetRequirements(ctx context.Context, profileID int64, rs []catal
 			profileID, i, r.SkillID, int(r.Level)); err != nil {
 			return fmt.Errorf("inserting requirement: %w", writeErr(err))
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("setting requirements: %w", err)
 	}
 	return nil
 }
@@ -255,6 +292,45 @@ func (s *Store) SetOverrides(ctx context.Context, profileID int64, ov gap.Overri
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("setting overrides: %w", err)
+	}
+	return nil
+}
+
+// AddOverride sets the "add" override of one skill and drops its "remove"
+// override, in one transaction, without reading or rewriting other overrides.
+func (s *Store) AddOverride(ctx context.Context, profileID int64, r catalog.Requirement) error {
+	return s.swapOverride(ctx, profileID, r.SkillID, "remove",
+		`INSERT INTO gap_overrides (profile_id, kind, skill_id, level) VALUES (?, 'add', ?, ?)
+		 ON CONFLICT(profile_id, kind, skill_id) DO UPDATE SET level = excluded.level`,
+		profileID, r.SkillID, int(r.Level))
+}
+
+// RemoveOverride sets the "remove" override of one skill and drops its "add"
+// override, in one transaction, without reading or rewriting other overrides.
+func (s *Store) RemoveOverride(ctx context.Context, profileID int64, skillID int) error {
+	return s.swapOverride(ctx, profileID, skillID, "add",
+		`INSERT INTO gap_overrides (profile_id, kind, skill_id, level) VALUES (?, 'remove', ?, 0)
+		 ON CONFLICT(profile_id, kind, skill_id) DO NOTHING`,
+		profileID, skillID)
+}
+
+// swapOverride deletes the opposite-kind override of a skill and runs upsert.
+func (s *Store) swapOverride(ctx context.Context, profileID int64, skillID int, opposite, upsert string, args ...any) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("setting override: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM gap_overrides WHERE profile_id = ? AND kind = ? AND skill_id = ?`,
+		profileID, opposite, skillID); err != nil {
+		return fmt.Errorf("clearing override: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, upsert, args...); err != nil {
+		return fmt.Errorf("inserting override: %w", writeErr(err))
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("setting override: %w", err)
 	}
 	return nil
 }

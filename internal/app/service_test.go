@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ type fakeAI struct {
 	answers map[string]string
 	// onTransfer, when set, runs during every transfer call.
 	onTransfer func()
+	// onGoal, when set, runs during every goal call.
+	onGoal func()
 }
 
 func (f *fakeAI) Name() string { return "fake" }
@@ -54,6 +57,9 @@ func (f *fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage
 		}
 		return json.RawMessage(`{"adjustments":[{"key":"` + m[1] +
 			`","mode":"shorten","minutes":5,"reason":"You know this from PHP","evidence_skill_id":1}]}`), nil
+	}
+	if req.Feature == "goal" && f.onGoal != nil {
+		f.onGoal()
 	}
 	a, ok := f.answers[req.Feature]
 	if !ok {
@@ -506,5 +512,125 @@ func TestRegenerateAfterAdvanceHasNoMissedDays(t *testing.T) {
 	d, err := s.Dashboard(ctx, id)
 	if err != nil || d.Plan.MissedDays != 0 {
 		t.Fatalf("MissedDays = %d, %v", d.Plan.MissedDays, err)
+	}
+}
+
+func TestSetGoalKeepsConcurrentSkillEdits(t *testing.T) {
+	ctx := context.Background()
+	s, ai := newService(t)
+	id := mustCreate(t, s, phpDev())
+	ai.answers["goal"] = `{"requirements":[{"skill_id":52,"level":3}]}`
+	edited := phpDev()
+	edited.ID = id
+	edited.Skills = []profile.SkillLevel{{SkillID: skPHP, Level: profile.Expert}, {SkillID: skDocker, Level: profile.Advanced}}
+	ai.onGoal = func() {
+		if err := s.UpdateProfile(ctx, edited); err != nil {
+			t.Error(err)
+		}
+	}
+	goal := profile.Goal{Kind: profile.GoalRole, Text: "Go backend engineer"}
+	res, err := s.SetGoal(ctx, id, goal, "")
+	if err != nil || !res.AI {
+		t.Fatalf("SetGoal = %+v, %v", res, err)
+	}
+	got, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Skills) != 2 {
+		t.Errorf("skills edited during the AI call were lost: %+v", got.Skills)
+	}
+	if got.Goal != goal {
+		t.Errorf("goal = %+v", got.Goal)
+	}
+	if r := mustReqs(t, s, id); len(r) != 1 || r[0].SkillID != 52 {
+		t.Errorf("requirements = %+v", r)
+	}
+}
+
+func TestUpdateProfileDoesNotChangeGoal(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
+	goal := profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}
+	if _, err := s.SetGoal(ctx, id, goal, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	p := phpDev()
+	p.ID = id
+	p.Name = "Renamed"
+	p.Goal = profile.Goal{Kind: profile.GoalRole, Text: "stale goal from an old form"}
+	if err := s.UpdateProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Store.Profile(ctx, id)
+	if got.Name != "Renamed" || got.Goal != goal {
+		t.Errorf("profile = %+v, want the stored goal %+v kept", got, goal)
+	}
+}
+
+func TestRegenerateStaleAfterSkillEdit(t *testing.T) {
+	ctx := context.Background()
+	s, ai := newService(t)
+	id := mustCreate(t, s, phpDev())
+	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	ai.onTransfer = func() {
+		p := phpDev()
+		p.ID = id
+		p.Skills = append(p.Skills, profile.SkillLevel{SkillID: skGo, Level: profile.Advanced})
+		if err := s.UpdateProfile(ctx, p); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := s.Regenerate(ctx, id, 0, true); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("err = %v, want ErrStale", err)
+	}
+	if _, err := s.Store.LatestPath(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a stale regeneration saved a path: %v", err)
+	}
+}
+
+func TestConcurrentGapEditsAreKept(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
+	var wg sync.WaitGroup
+	for _, sk := range []int{13, 7, 26, 33, 9, 14} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.AddGap(ctx, id, sk, profile.Advanced); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if ov := mustOv(t, s, id); len(ov.Add) != 6 {
+		t.Fatalf("lost gap edits: %+v", ov)
+	}
+}
+
+func TestAcceptOrderRejectsBrokenPrerequisites(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
+	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Regenerate(ctx, id, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, st := range r.Path.Steps {
+		if st.Status == path.Todo {
+			order = append(order, st.Key)
+		}
+	}
+	slices.Reverse(order)
+	if _, err := s.AcceptOrder(ctx, id, r.Path.Version, order); !errors.Is(err, path.ErrBadOrder) {
+		t.Fatalf("err = %v, want ErrBadOrder", err)
 	}
 }

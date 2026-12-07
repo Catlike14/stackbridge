@@ -97,11 +97,13 @@ Dependencies point down: handlers stay thin and call `app.Service`.
 ## How the AI fails gracefully
 
 - Provider chain: providers are tried in order; each gets one retry for transient errors;
-  timeouts and invalid output go straight to the next provider.
+  timeouts, invalid output (including output over 1 MiB) and permanent errors such as "not
+  logged in" go straight to the next provider.
 - Timeouts: 25 s per attempt, 45 s per agent call, and the parent request cancels the chain.
 - Validation guardrails: every answer must match a strict JSON schema and pass domain checks
-  (a skip needs evidence from a known skill, a shortening must be shorter, a reorder must keep
-  open prerequisites first). Invalid output counts as a failure.
+  (a skip needs evidence from a related known skill, otherwise it is halved into a shortening;
+  a shortening must be shorter; a reorder must keep open prerequisites first; an answer without
+  its required fields is invalid). Invalid output counts as a failure.
 - Rule fallback: on any failure the advisor uses deterministic rules, so the user always gets
   a usable path, with a badge that says why AI was not used.
 - Agent log: every attempt is stored (feature, provider, outcome, error class, latency) and

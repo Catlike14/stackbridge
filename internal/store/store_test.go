@@ -284,3 +284,103 @@ func TestRunsOrderIgnoresTrailingZeros(t *testing.T) {
 		t.Errorf("runs = %+v", runs)
 	}
 }
+
+func TestSetGoalIsAtomicAndKeepsSkills(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	reqs := []catalog.Requirement{{SkillID: 52, Level: 3}, {SkillID: 13, Level: 2}}
+	goal := profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}
+	if err := s.SetGoal(ctx, p.ID, goal, reqs); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Profile(ctx, p.ID)
+	if got.Goal != goal || got.Name != p.Name || len(got.Skills) != 2 {
+		t.Errorf("profile after SetGoal = %+v", got)
+	}
+	if r, _ := s.Requirements(ctx, p.ID); !reflect.DeepEqual(r, reqs) {
+		t.Errorf("requirements = %v", r)
+	}
+	if err := s.SetGoal(ctx, 4242, goal, reqs); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown profile: err = %v, want ErrNotFound", err)
+	}
+	if r, _ := s.Requirements(ctx, 4242); len(r) != 0 {
+		t.Errorf("requirements saved for a missing profile: %v", r)
+	}
+}
+
+func TestUpdateProfileKeepsStoredGoal(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	want := p.Goal
+	p.Goal = profile.Goal{Kind: profile.GoalStack, Text: "something else"}
+	p.Name = "Grace"
+	if err := s.UpdateProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Profile(ctx, p.ID)
+	if got.Goal != want || got.Name != "Grace" {
+		t.Errorf("goal = %+v name = %q, want goal %+v kept", got.Goal, got.Name, want)
+	}
+}
+
+func TestOverrideUpsertAndDelete(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	if err := s.AddOverride(ctx, p.ID, catalog.Requirement{SkillID: 13, Level: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddOverride(ctx, p.ID, catalog.Requirement{SkillID: 13, Level: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveOverride(ctx, p.ID, 7); err != nil {
+		t.Fatal(err)
+	}
+	ov, _ := s.Overrides(ctx, p.ID)
+	if !reflect.DeepEqual(ov.Add, []catalog.Requirement{{SkillID: 13, Level: 4}}) || !reflect.DeepEqual(ov.Remove, []int{7}) {
+		t.Fatalf("overrides = %+v", ov)
+	}
+	// Add and remove of one skill stay disjoint.
+	if err := s.RemoveOverride(ctx, p.ID, 13); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddOverride(ctx, p.ID, catalog.Requirement{SkillID: 7, Level: 1}); err != nil {
+		t.Fatal(err)
+	}
+	ov, _ = s.Overrides(ctx, p.ID)
+	if !reflect.DeepEqual(ov.Add, []catalog.Requirement{{SkillID: 7, Level: 1}}) || !reflect.DeepEqual(ov.Remove, []int{13}) {
+		t.Fatalf("overrides = %+v", ov)
+	}
+}
+
+func TestConcurrentOverridesDoNotLoseUpdates(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	var wg sync.WaitGroup
+	for id := 100; id < 120; id++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var err error
+			if id%2 == 0 {
+				err = s.AddOverride(ctx, p.ID, catalog.Requirement{SkillID: id, Level: 3})
+			} else {
+				err = s.RemoveOverride(ctx, p.ID, id)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	ov, err := s.Overrides(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Add) != 10 || len(ov.Remove) != 10 {
+		t.Fatalf("lost updates: add=%d remove=%d, want 10 and 10", len(ov.Add), len(ov.Remove))
+	}
+}

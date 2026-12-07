@@ -143,7 +143,8 @@ func (s *Service) CreateProfile(ctx context.Context, p profile.Profile) (int64, 
 	return p.ID, nil
 }
 
-// UpdateProfile validates and stores changes to an existing profile.
+// UpdateProfile validates and stores changes to an existing profile. The goal
+// in p is ignored and the stored goal is kept; use SetGoal to change it.
 func (s *Service) UpdateProfile(ctx context.Context, p profile.Profile) error {
 	if err := p.Validate(s.Graph); err != nil {
 		return err
@@ -184,11 +185,10 @@ func (s *Service) SetGoal(ctx context.Context, id int64, g profile.Goal, templat
 		}
 		return res, fmt.Errorf("%w: %s", profile.ErrInvalid, msg)
 	}
-	if err := s.UpdateProfile(ctx, p); err != nil {
-		return res, err
-	}
-	if err := s.Store.SetRequirements(ctx, id, res.Value); err != nil {
-		return res, fmt.Errorf("saving requirements: %w", err)
+	// Only the goal and its requirements are written, in one transaction: p was
+	// loaded before the AI call and must not overwrite later profile edits.
+	if err := s.Store.SetGoal(ctx, id, g, res.Value); err != nil {
+		return res, fmt.Errorf("saving goal: %w", err)
 	}
 	return res, nil
 }
@@ -201,31 +201,16 @@ func (s *Service) AddGap(ctx context.Context, id int64, skillID int, level profi
 	if !level.Valid() {
 		return fmt.Errorf("%w: invalid level %d", profile.ErrInvalid, int(level))
 	}
-	ov, err := s.Store.Overrides(ctx, id)
-	if err != nil {
-		return fmt.Errorf("loading overrides: %w", err)
-	}
-	ov.Remove = slices.DeleteFunc(ov.Remove, func(x int) bool { return x == skillID })
-	ov.Add = slices.DeleteFunc(ov.Add, func(r catalog.Requirement) bool { return r.SkillID == skillID })
-	ov.Add = append(ov.Add, catalog.Requirement{SkillID: skillID, Level: level})
-	if err := s.Store.SetOverrides(ctx, id, ov); err != nil {
-		return fmt.Errorf("saving overrides: %w", err)
+	if err := s.Store.AddOverride(ctx, id, catalog.Requirement{SkillID: skillID, Level: level}); err != nil {
+		return fmt.Errorf("saving override: %w", err)
 	}
 	return nil
 }
 
 // RemoveGap drops a skill from the gaps.
 func (s *Service) RemoveGap(ctx context.Context, id int64, skillID int) error {
-	ov, err := s.Store.Overrides(ctx, id)
-	if err != nil {
-		return fmt.Errorf("loading overrides: %w", err)
-	}
-	ov.Add = slices.DeleteFunc(ov.Add, func(r catalog.Requirement) bool { return r.SkillID == skillID })
-	if !slices.Contains(ov.Remove, skillID) {
-		ov.Remove = append(ov.Remove, skillID)
-	}
-	if err := s.Store.SetOverrides(ctx, id, ov); err != nil {
-		return fmt.Errorf("saving overrides: %w", err)
+	if err := s.Store.RemoveOverride(ctx, id, skillID); err != nil {
+		return fmt.Errorf("saving override: %w", err)
 	}
 	return nil
 }
@@ -307,13 +292,18 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 	if useAI {
 		res := s.Advisor.Transfer(ctx, p, steps)
 		adj, out.AI, out.Provider, out.Fallback = res.Value, res.AI, res.Provider, res.Fallback
-		// The AI call can take long; a gap edit meanwhile makes the result stale.
-		current, _, err := s.gaps(ctx, p)
+		// The AI call can take long; a skill or gap edit meanwhile makes the
+		// result stale. Compare against freshly loaded data, not p.
+		fresh, err := s.Store.Profile(ctx, id)
+		if err != nil {
+			return Regenerated{}, fmt.Errorf("reloading profile: %w", err)
+		}
+		current, _, err := s.gaps(ctx, fresh)
 		if err != nil {
 			return Regenerated{}, err
 		}
-		if !sameGaps(gaps, current) {
-			return Regenerated{}, fmt.Errorf("gaps changed during regeneration: %w", store.ErrStale)
+		if !slices.Equal(p.Skills, fresh.Skills) || !sameGaps(gaps, current) {
+			return Regenerated{}, fmt.Errorf("skills or gaps changed during regeneration: %w", store.ErrStale)
 		}
 	} else {
 		adj = s.Advisor.RuleTransfer(p, steps)
