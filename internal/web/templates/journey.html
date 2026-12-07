@@ -10,13 +10,13 @@
 <section class="card journey-card">
   <h2>The trail</h2>
   <ol class="trail">
-    {{range .Stages}}<li class="stage {{.State}}">
+    {{range .Stages}}<li class="stage {{.State}}"{{if eq (printf "%s" .State) "current"}} aria-current="step"{{end}}>
       <span class="node" aria-hidden="true">{{if eq (printf "%s" .State) "cleared"}}✓{{else}}{{.Finished}}/{{.Steps}}{{end}}</span>
       <span class="stage-title">{{.Title}}</span>
       {{if eq (printf "%s" .State) "cleared"}}<span class="stage-sub">Cleared{{if .Cleared}} {{.Cleared}}{{end}}</span>
       {{else if eq (printf "%s" .State) "current"}}<span class="here">You are here</span>
       <span class="stage-sub">{{.Finished}}/{{.Steps}} steps · {{.Left}} min left</span>
-      <progress class="bar" max="{{.Minutes}}" value="{{.MinutesDone}}">{{.MinutesDone}} of {{.Minutes}} min</progress>
+      <progress class="bar" aria-label="{{.Title}} progress" max="{{.Minutes}}" value="{{.MinutesDone}}">{{.MinutesDone}} of {{.Minutes}} min</progress>
       {{else}}<span class="stage-sub">{{.Steps}} {{plural .Steps "step" "steps"}}</span>{{end}}
     </li>{{end}}
     <li class="stage finish{{if .AllClear}} cleared{{end}}">
@@ -32,7 +32,7 @@
   <ul class="milestones">
     {{range .Milestones}}<li class="milestone {{if .Achieved}}achieved{{else}}locked{{end}}">
       <span class="m-icon" aria-hidden="true">{{if .Achieved}}{{.Icon}}{{else}}🔒{{end}}</span>
-      <span class="m-body"><strong>{{.Title}}</strong>
+      <span class="m-body"><strong>{{.Title}}</strong>{{if not .Achieved}} <span class="sr-only">Locked</span>{{end}}
       <span class="m-sub">{{if .Achieved}}{{.Date}}{{else}}{{.Hint}}{{end}}</span></span>
     </li>{{end}}
   </ul>
@@ -42,7 +42,7 @@
   <h2>History</h2>
   {{if .Days}}{{range .Days}}<h3 class="day">{{.Label}}</h3>
   <ul class="history">{{range .Events}}
-    <li><span class="h-icon" aria-hidden="true">{{.Icon}}</span><span class="h-text">{{.Text}}{{if .Sub}} <span class="muted">· {{.Sub}}</span>{{end}}</span><span class="h-time muted">{{.Time}}</span></li>{{end}}
+    <li><span class="h-icon" aria-hidden="true">{{.Icon}}</span>{{with .Label}}<span class="sr-only">{{.}}: </span>{{end}}<span class="h-text">{{.Text}}{{if .Sub}} <span class="muted">· {{.Sub}}</span>{{end}}</span><span class="h-time muted">{{.Time}}</span></li>{{end}}
   </ul>{{end}}
   {{else}}<p class="muted">Nothing yet.</p>{{end}}
 </section>

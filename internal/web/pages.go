@@ -60,7 +60,7 @@ type dashView struct {
 	Fallback string
 	// FeedURL is the calendar subscription URL shown in the Today card.
 	FeedURL string
-	// Journey feeds the strip at the top of the path card.
+	// Journey feeds the strip at the top of the path card (no history).
 	Journey journey.Journey
 	// Job is the regenerate job panel, set while a job runs for the profile.
 	Job *jobView
@@ -233,7 +233,7 @@ func (s *server) dashView(r *http.Request, id int64) (dashView, error) {
 		return dashView{}, err
 	}
 	v.FeedURL = s.feedURL(r, tok)
-	if v.Journey, err = s.svc.Journey(ctx, id); err != nil {
+	if v.Journey, err = s.svc.JourneyCore(ctx, id); err != nil {
 		return dashView{}, err
 	}
 	if s.opts.Demo && d.ClockOffset > 0 {

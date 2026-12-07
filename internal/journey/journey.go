@@ -69,6 +69,15 @@ type Journey struct {
 // Build derives the journey. versions is newest first; days are taken in
 // now's location; the history is newest first and capped at 50 events.
 func Build(latest path.Path, versions []path.Path, log []path.StudyEntry, now time.Time) Journey {
+	j := BuildCore(latest, log, now)
+	j.History = history(latest, versions, log, j.Stages, j.Milestones)
+	return j
+}
+
+// BuildCore derives the journey without its history: stages, streaks,
+// totals and milestones. It is the cheap variant for callers that do not
+// show the history.
+func BuildCore(latest path.Path, log []path.StudyEntry, now time.Time) Journey {
 	var j Journey
 	j.Stages = buildStages(latest.Steps)
 
@@ -84,7 +93,6 @@ func Build(latest path.Path, versions []path.Path, log []path.StudyEntry, now ti
 	days, first := studyDays(entries, now.Location())
 	j.Streak, j.BestStreak = streaks(days, dayIndex(now))
 	j.Milestones = milestones(latest.Steps, j.Stages, entries, days, first)
-	j.History = history(latest, versions, log, j.Stages, j.Milestones)
 	return j
 }
 

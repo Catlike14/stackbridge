@@ -61,12 +61,12 @@
 </section>{{end}}
 
 {{define "tiles"}}<div class="tiles">
-  <div class="tile"><span class="t-icon">🔥</span><strong>{{.Streak}}</strong><span class="t-label">Streak <em>best {{.BestStreak}}</em></span></div>
-  <div class="tile"><span class="t-icon">⏱</span><strong>{{studied .MinutesStudied}}</strong><span class="t-label">Minutes studied</span></div>
-  <div class="tile"><span class="t-icon">🗺</span><strong>{{stagesCleared .}}/{{len .Stages}}</strong><span class="t-label">Stages cleared</span></div>
-  <div class="tile"><span class="t-icon">🏅</span><strong>{{milestonesAchieved .}}/{{len .Milestones}}</strong><span class="t-label">Milestones</span></div>
+  <div class="tile"><span class="t-icon" aria-hidden="true">🔥</span><strong>{{.Streak}}</strong><span class="t-label">Streak <em>best {{.BestStreak}}</em></span></div>
+  <div class="tile"><span class="t-icon" aria-hidden="true">⏱</span><strong>{{studied .MinutesStudied}}</strong><span class="t-label">Minutes studied</span></div>
+  <div class="tile"><span class="t-icon" aria-hidden="true">🗺</span><strong>{{stagesCleared .}}/{{len .Stages}}</strong><span class="t-label">Stages cleared</span></div>
+  <div class="tile"><span class="t-icon" aria-hidden="true">🏅</span><strong>{{milestonesAchieved .}}/{{len .Milestones}}</strong><span class="t-label">Milestones</span></div>
 </div>{{end}}
 {{define "journeystrip"}}<div class="journey-strip">
-  <div class="strip-line"><span>🔥 <strong>{{.Journey.Streak}}</strong> {{plural .Journey.Streak "day" "days"}} streak</span><span>⏱ <strong>{{studied .Journey.MinutesStudied}}</strong> studied</span><span>🗺 <strong>{{stagesCleared .Journey}}/{{len .Journey.Stages}}</strong> stages</span><span class="spacer"></span><a href="/profiles/{{.Profile.ID}}/journey">Open your journey →</a></div>
-  <ol class="chips">{{range .Journey.Stages}}<li class="chip {{.State}}" title="{{skillName .SkillID}}">{{if eq (printf "%s" .State) "cleared"}}✓ {{end}}{{skillName .SkillID}}</li>{{end}}<li class="chip flag">🏁</li></ol>
+  <div class="strip-line"><span><span aria-hidden="true">🔥</span> <strong>{{.Journey.Streak}}</strong> {{plural .Journey.Streak "day" "days"}} streak</span><span><span aria-hidden="true">⏱</span> <strong>{{studied .Journey.MinutesStudied}}</strong> studied</span><span><span aria-hidden="true">🗺</span> <strong>{{stagesCleared .Journey}}/{{len .Journey.Stages}}</strong> stages</span><span class="spacer"></span><a href="/profiles/{{.Profile.ID}}/journey">Open your journey →</a></div>
+  <ol class="chips">{{range .Journey.Stages}}<li class="chip {{.State}}" title="{{skillName .SkillID}}">{{if eq (printf "%s" .State) "cleared"}}✓ {{end}}{{skillName .SkillID}}{{if eq (printf "%s" .State) "current"}} <span class="sr-only">(current)</span>{{else if eq (printf "%s" .State) "ahead"}} <span class="sr-only">(ahead)</span>{{end}}</li>{{end}}<li class="chip flag" aria-label="Finish line"><span aria-hidden="true">🏁</span></li></ol>
 </div>{{end}}

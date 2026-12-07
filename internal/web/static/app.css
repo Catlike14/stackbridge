@@ -124,3 +124,4 @@ h3.day{margin:14px 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:
 @media(max-width:800px){.tiles{grid-template-columns:1fr 1fr}.milestones{grid-template-columns:1fr 1fr}}
 @media(max-width:520px){.milestones{grid-template-columns:1fr}.stage{flex-basis:50%}}
 @media (prefers-reduced-motion:reduce){.stage.current .node,.notice.celebrate{animation:none}}
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}

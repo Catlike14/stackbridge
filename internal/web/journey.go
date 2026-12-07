@@ -64,6 +64,9 @@ var milestoneInfo = map[string][2]string{
 	"finish":      {"🏁", "Clear every stage"},
 }
 
+// eventLabels is the screen-reader text of an event icon.
+var eventLabels = map[string]string{"version": "Path", "done": "Done", "stage": "Stage", "milestone": "Milestone"}
+
 var eventIcons = map[string]string{"version": "🧭", "done": "✓", "stage": "🎉", "milestone": "🏅"}
 
 type stageView struct {
@@ -83,7 +86,7 @@ type milestoneView struct {
 }
 
 type eventView struct {
-	Icon, Text, Time string
+	Icon, Label, Text, Time string
 	// Sub is a muted suffix (the skill of a done step).
 	Sub string
 }
@@ -181,7 +184,7 @@ func (s *server) historyDays(events []journey.Event, today time.Time) []dayView 
 			days = append(days, dayView{Label: label})
 			last = label
 		}
-		ev := eventView{Icon: eventIcons[e.Kind], Text: e.Text, Time: at.Format("15:04")}
+		ev := eventView{Icon: eventIcons[e.Kind], Label: eventLabels[e.Kind], Text: e.Text, Time: at.Format("15:04")}
 		if e.SkillID != 0 {
 			name := s.skillName(e.SkillID)
 			switch e.Kind {
