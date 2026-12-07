@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"runtime/debug"
-	"strings"
 	"syscall"
 	"time"
 
@@ -144,6 +144,9 @@ func parseServeFlags(args []string, getenv getenvFunc, stdout io.Writer) (opts s
 	fs.BoolVar(&opts.seed, "seed", false, "create the demo profile if missing")
 	fs.BoolVar(&opts.seedOnly, "seed-only", false, "seed the demo profile and exit")
 	help, err = parseFlags(fs, args, "stackbridge [serve] [flags]", stdout)
+	if err == nil && !help && fs.NArg() > 0 {
+		err = fmt.Errorf("unknown command or argument %q", fs.Arg(0))
+	}
 	return opts, help, err
 }
 
@@ -151,7 +154,7 @@ func parseServeFlags(args []string, getenv getenvFunc, stdout io.Writer) (opts s
 func backup(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
 	fs := newFlagSet("stackbridge backup")
 	dbPath := fs.String("db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
-	help, err := parseFlags(fs, args, "stackbridge backup [-db FILE] DEST", stdout)
+	help, err := parseFlags(fs, args, "stackbridge backup [-db FILE] DEST (opens and migrates the database first)", stdout)
 	if err != nil || help {
 		return err
 	}
@@ -182,17 +185,19 @@ func healthcheck(ctx context.Context, args []string, getenv getenvFunc, stdout i
 	if err != nil || help {
 		return err
 	}
-	host := *addr
-	if strings.HasPrefix(host, ":") {
-		host = "127.0.0.1" + host
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+"/healthz", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+dialAddr(*addr)+"/healthz", nil)
 	if err != nil {
 		return fmt.Errorf("building request: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Timeout: healthTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("healthcheck: %w", err)
 	}
@@ -201,6 +206,24 @@ func healthcheck(ctx context.Context, args []string, getenv getenvFunc, stdout i
 		return fmt.Errorf("healthcheck: status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+const healthTimeout = 5 * time.Second
+
+// dialAddr turns a listen address into one a client can dial: an empty or
+// wildcard host becomes the loopback address.
+func dialAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {

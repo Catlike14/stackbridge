@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +112,60 @@ func TestPing(t *testing.T) {
 	s := open(t)
 	if err := s.Ping(context.Background()); err != nil {
 		t.Errorf("Ping: %v", err)
+	}
+}
+
+func rawDB(t *testing.T, file string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestOpenNewerSchema(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "new.db")
+	if _, err := rawDB(t, file).ExecContext(ctx, `PRAGMA user_version = 999`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(ctx, file)
+	if err == nil || !strings.Contains(err.Error(), "newer than this binary") {
+		t.Errorf("Open err = %v, want newer-schema error", err)
+	}
+}
+
+func TestMigrateFailureRollsBack(t *testing.T) {
+	ctx := context.Background()
+	db := rawDB(t, filepath.Join(t.TempDir(), "f.db"))
+	ms := []migration{
+		{n: 1, name: "0001_ok.sql", sql: `CREATE TABLE a (id INTEGER)`},
+		{n: 2, name: "0002_bad.sql", sql: `CREATE TABLE b (id INTEGER); CREATE TABLE a (id INTEGER)`},
+	}
+	if err := migrateWith(ctx, db, ms); err == nil {
+		t.Fatal("migrateWith succeeded with a broken migration")
+	}
+	var v int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil || v != 1 {
+		t.Errorf("user_version = %d, %v, want 1", v, err)
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name = 'b'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("partial table b exists: %d, %v", n, err)
+	}
+}
+
+func TestApplyMigrationSkipsApplied(t *testing.T) {
+	ctx := context.Background()
+	db := rawDB(t, filepath.Join(t.TempDir(), "s.db"))
+	m := migration{n: 1, name: "0001_x.sql", sql: `CREATE TABLE a (id INTEGER)`}
+	if err := applyMigration(ctx, db, m); err != nil {
+		t.Fatal(err)
+	}
+	// A second process holding a stale version must not re-apply (CREATE would fail).
+	if err := applyMigration(ctx, db, m); err != nil {
+		t.Errorf("re-applying: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Catlike14/stackbridge/internal/agent"
+	"github.com/Catlike14/stackbridge/internal/store"
 )
 
 func TestParseFault(t *testing.T) {
@@ -82,8 +84,8 @@ func TestRunBackup(t *testing.T) {
 	if fi, err := os.Stat(dst); err != nil || fi.Size() == 0 {
 		t.Errorf("backup file: %v, %v", fi, err)
 	}
-	if err := run(context.Background(), []string{"backup", "-db", db, dst}, noEnv, &out); err == nil {
-		t.Error("second backup to the same file succeeded")
+	if err := run(context.Background(), []string{"backup", "-db", db, dst}, noEnv, &out); !errors.Is(err, store.ErrExists) {
+		t.Errorf("second backup err = %v, want store.ErrExists", err)
 	}
 	if err := run(context.Background(), []string{"backup", "-db", db}, noEnv, &out); err == nil {
 		t.Error("backup without DEST succeeded")
@@ -114,5 +116,29 @@ func TestRunHealthcheck(t *testing.T) {
 				t.Errorf("err = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestDialAddr(t *testing.T) {
+	tests := map[string]string{
+		":8080":           "127.0.0.1:8080",
+		"0.0.0.0:8080":    "127.0.0.1:8080",
+		"[::]:8080":       "[::1]:8080",
+		"10.1.2.3:9000":   "10.1.2.3:9000",
+		"localhost:18080": "localhost:18080",
+	}
+	for in, want := range tests {
+		t.Run(in, func(t *testing.T) {
+			if got := dialAddr(in); got != want {
+				t.Errorf("dialAddr(%q) = %q, want %q", in, got, want)
+			}
+		})
+	}
+}
+
+func TestRunRejectsUnknownArgument(t *testing.T) {
+	err := run(context.Background(), []string{"stackbrige", "backup"}, noEnv, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), `"stackbrige"`) {
+		t.Errorf("err = %v, want unknown command error", err)
 	}
 }

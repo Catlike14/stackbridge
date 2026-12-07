@@ -58,6 +58,10 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	return migrateWith(ctx, db, ms)
+}
+
+func migrateWith(ctx context.Context, db *sql.DB, ms []migration) error {
 	var current int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&current); err != nil {
 		return fmt.Errorf("reading schema version: %w", err)
@@ -73,12 +77,25 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+// applyMigration runs m in one transaction. It re-reads user_version inside the
+// transaction (writers are serialized by _txlock=immediate) so two processes
+// opening the same file never apply a migration twice.
+//
+// Migrations that rebuild a table must switch foreign_keys off outside the
+// transaction (PRAGMA is a no-op inside one); this runner does not support that yet.
 func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("applying %s: %w", m.name, err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	var v int
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
+		return fmt.Errorf("applying %s: reading version: %w", m.name, err)
+	}
+	if v >= m.n {
+		return nil
+	}
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return fmt.Errorf("applying %s: %w", m.name, err)
 	}
@@ -117,6 +134,7 @@ func (s *Store) Backup(ctx context.Context, dst string) error {
 		return fmt.Errorf("checking backup destination: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, dst); err != nil {
+		_ = os.Remove(dst) // drop a partial copy
 		return fmt.Errorf("backing up to %s: %w", dst, err)
 	}
 	return nil
