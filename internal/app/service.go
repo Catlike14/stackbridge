@@ -1,0 +1,350 @@
+// Package app holds the use-cases shared by the HTML and JSON handlers.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/Catlike14/stackbridge/internal/advisor"
+	"github.com/Catlike14/stackbridge/internal/agent"
+	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/gap"
+	"github.com/Catlike14/stackbridge/internal/path"
+	"github.com/Catlike14/stackbridge/internal/profile"
+	"github.com/Catlike14/stackbridge/internal/skillgraph"
+	"github.com/Catlike14/stackbridge/internal/store"
+)
+
+// templateProvider labels goal requirements taken from a catalog template.
+const templateProvider = "template"
+
+// Service implements the learning-path use-cases.
+type Service struct {
+	Store   *store.Store
+	Graph   *skillgraph.Graph
+	Catalog *catalog.Catalog
+	Advisor *advisor.Advisor
+	// Now supplies timestamps; nil means time.Now.
+	Now func() time.Time
+}
+
+// Dashboard is everything the main page shows for one profile.
+type Dashboard struct {
+	Profile      profile.Profile
+	Requirements []catalog.Requirement
+	Gaps         []gap.Gap
+	Path         path.Path
+	HasPath      bool
+	Next         path.Step
+	HasNext      bool
+	Remaining    int
+	Planned      int
+	Saved        int
+	// Diff is the change against the previous version; nil for version 1.
+	Diff *path.Diff
+}
+
+// Regenerated is the outcome of building or reordering a path.
+type Regenerated struct {
+	Path     path.Path
+	Diff     path.Diff
+	AI       bool
+	Provider string
+	Fallback string
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// CreateProfile validates and stores a new profile and returns its id.
+func (s *Service) CreateProfile(ctx context.Context, p profile.Profile) (int64, error) {
+	if err := p.Validate(s.Graph); err != nil {
+		return 0, err
+	}
+	if err := s.Store.CreateProfile(ctx, &p); err != nil {
+		return 0, fmt.Errorf("creating profile: %w", err)
+	}
+	return p.ID, nil
+}
+
+// UpdateProfile validates and stores changes to an existing profile.
+func (s *Service) UpdateProfile(ctx context.Context, p profile.Profile) error {
+	if err := p.Validate(s.Graph); err != nil {
+		return err
+	}
+	if err := s.Store.UpdateProfile(ctx, p); err != nil {
+		return fmt.Errorf("updating profile: %w", err)
+	}
+	return nil
+}
+
+// SetGoal stores the goal and its requirements. A non-empty templateID takes
+// the requirements from the catalog without AI; otherwise the advisor
+// interprets the goal text. When the advisor yields no requirements the
+// previous ones are kept and the result is still returned.
+func (s *Service) SetGoal(ctx context.Context, id int64, g profile.Goal, templateID string) (advisor.Result[[]catalog.Requirement], error) {
+	var res advisor.Result[[]catalog.Requirement]
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return res, fmt.Errorf("loading profile: %w", err)
+	}
+	if templateID != "" {
+		tpl, ok := s.Catalog.Goal(templateID)
+		if !ok {
+			return res, fmt.Errorf("%w: unknown goal template %q", profile.ErrInvalid, templateID)
+		}
+		res = advisor.Result[[]catalog.Requirement]{Value: slices.Clone(tpl.Requires), Provider: templateProvider}
+	} else {
+		res = s.Advisor.InterpretGoal(ctx, g.Kind, g.Text)
+	}
+	p.Goal = g
+	if err := s.UpdateProfile(ctx, p); err != nil {
+		return res, err
+	}
+	if len(res.Value) > 0 {
+		if err := s.Store.SetRequirements(ctx, id, res.Value); err != nil {
+			return res, fmt.Errorf("saving requirements: %w", err)
+		}
+	}
+	return res, nil
+}
+
+// AddGap adds a skill the user wants to reach, overriding the goal.
+func (s *Service) AddGap(ctx context.Context, id int64, skillID int, level profile.Level) error {
+	if _, ok := s.Graph.Skill(skillID); !ok {
+		return fmt.Errorf("%w: unknown skill %d", profile.ErrInvalid, skillID)
+	}
+	if !level.Valid() {
+		return fmt.Errorf("%w: invalid level %d", profile.ErrInvalid, int(level))
+	}
+	ov, err := s.Store.Overrides(ctx, id)
+	if err != nil {
+		return fmt.Errorf("loading overrides: %w", err)
+	}
+	ov.Remove = slices.DeleteFunc(ov.Remove, func(x int) bool { return x == skillID })
+	ov.Add = slices.DeleteFunc(ov.Add, func(r catalog.Requirement) bool { return r.SkillID == skillID })
+	ov.Add = append(ov.Add, catalog.Requirement{SkillID: skillID, Level: level})
+	if err := s.Store.SetOverrides(ctx, id, ov); err != nil {
+		return fmt.Errorf("saving overrides: %w", err)
+	}
+	return nil
+}
+
+// RemoveGap drops a skill from the gaps.
+func (s *Service) RemoveGap(ctx context.Context, id int64, skillID int) error {
+	ov, err := s.Store.Overrides(ctx, id)
+	if err != nil {
+		return fmt.Errorf("loading overrides: %w", err)
+	}
+	ov.Add = slices.DeleteFunc(ov.Add, func(r catalog.Requirement) bool { return r.SkillID == skillID })
+	if !slices.Contains(ov.Remove, skillID) {
+		ov.Remove = append(ov.Remove, skillID)
+	}
+	if err := s.Store.SetOverrides(ctx, id, ov); err != nil {
+		return fmt.Errorf("saving overrides: %w", err)
+	}
+	return nil
+}
+
+// gaps computes the current gaps of a profile.
+func (s *Service) gaps(ctx context.Context, p profile.Profile) ([]gap.Gap, []catalog.Requirement, error) {
+	reqs, err := s.Store.Requirements(ctx, p.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("loading requirements: %w", err)
+	}
+	if len(reqs) == 0 {
+		if g, ok := s.Catalog.Match(p.Goal.Text); ok {
+			reqs = g.Requires
+		}
+	}
+	ov, err := s.Store.Overrides(ctx, p.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("loading overrides: %w", err)
+	}
+	return gap.Analyze(p, reqs, ov, s.Graph), reqs, nil
+}
+
+// previous returns the steps of the latest stored path, or nil when none exists.
+func (s *Service) previous(ctx context.Context, id int64) ([]path.Step, error) {
+	prev, err := s.Store.LatestPath(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("loading latest path: %w", err)
+	}
+	return prev.Steps, nil
+}
+
+// Regenerate builds a new path version from the current gaps. baseVersion is
+// the latest version the caller saw (0 for none); a mismatch is store.ErrStale.
+func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, useAI bool) (Regenerated, error) {
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return Regenerated{}, fmt.Errorf("loading profile: %w", err)
+	}
+	gaps, _, err := s.gaps(ctx, p)
+	if err != nil {
+		return Regenerated{}, err
+	}
+	old, err := s.previous(ctx, id)
+	if err != nil {
+		return Regenerated{}, err
+	}
+	cs, err := s.Store.Completions(ctx, id)
+	if err != nil {
+		return Regenerated{}, fmt.Errorf("loading completions: %w", err)
+	}
+	steps := path.WithProgress(path.Build(gaps, s.Catalog), cs)
+
+	out := Regenerated{}
+	var adj []path.Adjustment
+	if useAI {
+		res := s.Advisor.Transfer(ctx, p, steps)
+		adj, out.AI, out.Provider, out.Fallback = res.Value, res.AI, res.Provider, res.Fallback
+	} else {
+		adj = s.Advisor.RuleTransfer(p, steps)
+	}
+	source := "rules"
+	if out.AI {
+		source = "ai"
+	}
+	np := path.Path{ProfileID: id, Source: source, Provider: out.Provider, Steps: path.Apply(steps, adj)}
+	if err := s.Store.SavePath(ctx, &np, baseVersion); err != nil {
+		return Regenerated{}, fmt.Errorf("saving path: %w", err)
+	}
+	saved, err := s.Store.LatestPath(ctx, id)
+	if err != nil {
+		return Regenerated{}, fmt.Errorf("reloading path: %w", err)
+	}
+	out.Path = saved
+	out.Diff = path.Compare(old, saved.Steps)
+	return out, nil
+}
+
+// AcceptOrder saves the latest path with its open steps in the given order.
+func (s *Service) AcceptOrder(ctx context.Context, id int64, baseVersion int, order []string) (Regenerated, error) {
+	latest, err := s.Store.LatestPath(ctx, id)
+	if err != nil {
+		return Regenerated{}, fmt.Errorf("loading latest path: %w", err)
+	}
+	steps, err := path.Reorder(latest.Steps, order)
+	if err != nil {
+		return Regenerated{}, fmt.Errorf("reordering path: %w", err)
+	}
+	np := path.Path{ProfileID: id, Source: latest.Source, Provider: latest.Provider, Steps: steps}
+	if err := s.Store.SavePath(ctx, &np, baseVersion); err != nil {
+		return Regenerated{}, fmt.Errorf("saving path: %w", err)
+	}
+	saved, err := s.Store.LatestPath(ctx, id)
+	if err != nil {
+		return Regenerated{}, fmt.Errorf("reloading path: %w", err)
+	}
+	return Regenerated{
+		Path: saved, Diff: path.Compare(latest.Steps, saved.Steps),
+		AI: latest.Source == "ai", Provider: latest.Provider,
+	}, nil
+}
+
+// step finds a step of the latest path by key.
+func (s *Service) step(ctx context.Context, id int64, key string) (path.Step, error) {
+	latest, err := s.Store.LatestPath(ctx, id)
+	if err != nil {
+		return path.Step{}, fmt.Errorf("loading latest path: %w", err)
+	}
+	for _, st := range latest.Steps {
+		if st.Key == key {
+			return st, nil
+		}
+	}
+	return path.Step{}, fmt.Errorf("step %q: %w", key, store.ErrNotFound)
+}
+
+// SetStepStatus marks a step of the latest path done, skipped or to do again.
+func (s *Service) SetStepStatus(ctx context.Context, id int64, key string, st path.Status) error {
+	if _, err := s.step(ctx, id, key); err != nil {
+		return err
+	}
+	c := path.Completion{Key: key, Status: st}
+	if st != path.Todo {
+		c.At = s.now()
+	}
+	if err := s.Store.SetCompletion(ctx, id, c); err != nil {
+		return fmt.Errorf("setting step status: %w", err)
+	}
+	return nil
+}
+
+// Dashboard gathers the profile, gaps and latest path with progress.
+func (s *Service) Dashboard(ctx context.Context, id int64) (Dashboard, error) {
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return Dashboard{}, fmt.Errorf("loading profile: %w", err)
+	}
+	gaps, reqs, err := s.gaps(ctx, p)
+	if err != nil {
+		return Dashboard{}, err
+	}
+	d := Dashboard{Profile: p, Requirements: reqs, Gaps: gaps}
+	latest, err := s.Store.LatestPath(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return d, nil
+	}
+	if err != nil {
+		return Dashboard{}, fmt.Errorf("loading latest path: %w", err)
+	}
+	d.Path, d.HasPath = latest, true
+	d.Next, d.HasNext = path.Next(latest.Steps)
+	d.Remaining, d.Planned, d.Saved = path.Totals(latest.Steps)
+	if latest.Version > 1 {
+		prev, err := s.Store.PathVersion(ctx, id, latest.Version-1)
+		if err != nil {
+			return Dashboard{}, fmt.Errorf("loading previous path: %w", err)
+		}
+		diff := path.Compare(prev.Steps, latest.Steps)
+		d.Diff = &diff
+	}
+	return d, nil
+}
+
+// Debate answers a user message about the latest path.
+func (s *Service) Debate(ctx context.Context, id int64, msg string) (advisor.Result[advisor.DebateReply], error) {
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return advisor.Result[advisor.DebateReply]{}, fmt.Errorf("loading profile: %w", err)
+	}
+	latest, err := s.Store.LatestPath(ctx, id)
+	if err != nil {
+		return advisor.Result[advisor.DebateReply]{}, fmt.Errorf("loading latest path: %w", err)
+	}
+	return s.Advisor.Debate(ctx, p, latest.Steps, msg), nil
+}
+
+// Coach writes an exercise card for one step of the latest path.
+func (s *Service) Coach(ctx context.Context, id int64, key string) (advisor.Result[advisor.CoachCard], error) {
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return advisor.Result[advisor.CoachCard]{}, fmt.Errorf("loading profile: %w", err)
+	}
+	st, err := s.step(ctx, id, key)
+	if err != nil {
+		return advisor.Result[advisor.CoachCard]{}, err
+	}
+	return s.Advisor.Coach(ctx, p, st), nil
+}
+
+// Runs lists the most recent agent runs.
+func (s *Service) Runs(ctx context.Context, limit int) ([]agent.Run, error) {
+	runs, err := s.Store.Runs(ctx, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing runs: %w", err)
+	}
+	return runs, nil
+}
