@@ -408,8 +408,8 @@ func TestImportAcceptsGeneratedKeyFormats(t *testing.T) {
 	}
 	e.Path.Steps[0].Requires = []string{"gen-5-12", "gen-5-0a1b2c3d"}
 	e.Completions = append(e.Completions,
-		ExportCompletion{Key: "gen-5-12", Status: path.Done},
-		ExportCompletion{Key: "gen-5-0a1b2c3d", Status: path.Skipped})
+		ExportCompletion{Key: "gen-5-12", Status: path.Done, At: e.ExportedAt},
+		ExportCompletion{Key: "gen-5-0a1b2c3d", Status: path.Skipped, At: e.ExportedAt})
 	if _, err := s.Import(ctx, e); err != nil {
 		t.Fatalf("Import: %v", err)
 	}
@@ -495,5 +495,119 @@ func TestImportWithoutJourneyFields(t *testing.T) {
 	p, err := s.Store.Profile(ctx, newID)
 	if err != nil || p.StudyTime != profile.DefaultStudyTime {
 		t.Errorf("study time = %q, %v, want %q", p.StudyTime, err, profile.DefaultStudyTime)
+	}
+}
+
+func TestImportRejectsOutOfRangeTimes(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	id := seededProfile(t, s)
+	base, err := s.Export(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.StudyLog = []ExportStudyEntry{{Key: "k", Kind: path.StudyPart, Minutes: 5, At: s.Clock().Add(-time.Hour)}}
+	clone := func(mut func(*Export)) Export {
+		raw, _ := json.Marshal(base)
+		var e Export
+		_ = json.Unmarshal(raw, &e)
+		mut(&e)
+		return e
+	}
+	// Year 0 at +02:00 is year -1 in UTC.
+	bad := time.Date(0, 1, 1, 1, 0, 0, 0, time.FixedZone("x", 2*3600))
+	old := time.Date(1969, 12, 31, 23, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name string
+		mut  func(*Export)
+	}{
+		{"study log year zero offset", func(e *Export) { e.StudyLog[0].At = bad }},
+		{"study log before 1970", func(e *Export) { e.StudyLog[0].At = old }},
+		{"completion year zero offset", func(e *Export) { e.Completions[0].At = bad }},
+		{"completion before 1970", func(e *Export) { e.Completions[0].At = old }},
+		{"path created year zero offset", func(e *Export) { e.Path.CreatedAt = bad }},
+		{"planned finish before 1970", func(e *Export) { e.Path.PlannedFinish = &old }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := s.Import(ctx, clone(tt.mut))
+			if !errors.Is(err, profile.ErrInvalid) {
+				t.Fatalf("Import error = %v, want ErrInvalid", err)
+			}
+		})
+	}
+	// A valid time with an offset is stored in UTC.
+	e := clone(func(e *Export) {
+		e.StudyLog[0].At = s.Clock().Add(-time.Hour).In(time.FixedZone("x", 5*3600))
+	})
+	newID, err := s.Import(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs, err := s.Store.StudyLog(ctx, newID)
+	if err != nil || len(logs) != 1 || logs[0].At.Location() != time.UTC {
+		t.Errorf("study log = %+v, %v, want one UTC entry", logs, err)
+	}
+}
+
+func TestImportFutureCheckUsesWallClock(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	id := seededProfile(t, s)
+	if err := s.Store.SetSetting(ctx, "clock_offset_days", "5"); err != nil {
+		t.Fatal(err)
+	}
+	s.Demo = true
+	if s.ClockOffset(ctx) != 5 {
+		t.Fatalf("clock offset = %d, want 5", s.ClockOffset(ctx))
+	}
+	future := s.now(ctx).Add(-time.Hour) // five days ahead of the wall clock
+	if err := s.Store.LogStudy(ctx, id, path.StudyEntry{Key: "k", Kind: path.StudyPart, Minutes: 5, At: future}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.Export(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Import(ctx, e); !errors.Is(err, profile.ErrInvalid) {
+		t.Fatalf("Import of a demo-future entry = %v, want ErrInvalid", err)
+	}
+}
+
+func TestExportStaysWithinImportLimits(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	id := seededProfile(t, s)
+	at := s.Clock().Add(time.Hour) // after the seeded entries
+	n := maxStudyLog + 50
+	for i := range n {
+		err := s.Store.LogStudy(ctx, id, path.StudyEntry{Key: "k", Kind: path.StudyPart, Minutes: i%90 + 1, At: at.Add(time.Duration(i) * time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range maxProgress + 20 {
+		if _, err := s.Store.AddProgress(ctx, id, fmt.Sprintf("p%04d", i), 5, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := s.Export(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.StudyLog) != maxStudyLog || len(e.Progress) != maxProgress {
+		t.Fatalf("export has %d log entries and %d progress records, want %d and %d",
+			len(e.StudyLog), len(e.Progress), maxStudyLog, maxProgress)
+	}
+	last := e.StudyLog[len(e.StudyLog)-1]
+	if want := at.Add(time.Duration(n-1) * time.Second); !last.At.Equal(want) {
+		t.Errorf("last entry at %v, want the newest %v", last.At, want)
+	}
+	for i := 1; i < len(e.StudyLog); i++ {
+		if e.StudyLog[i].At.Before(e.StudyLog[i-1].At) {
+			t.Fatal("study log is not chronological")
+		}
+	}
+	if _, err := s.Import(ctx, e); err != nil {
+		t.Fatalf("Import of a capped export: %v", err)
 	}
 }

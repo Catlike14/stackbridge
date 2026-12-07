@@ -20,3 +20,11 @@ CREATE TABLE study_log (
     at         TEXT    NOT NULL
 );
 CREATE INDEX study_log_profile_at ON study_log (profile_id, at);
+
+-- Completions made before the journey existed become study log entries, so
+-- the journey page and its streak start with the history that is there.
+INSERT INTO study_log (profile_id, step_key, kind, minutes, at)
+SELECT profile_id, step_key, CASE status WHEN 'done' THEN 'done' ELSE 'skip' END, 0, at
+FROM completions
+WHERE status IN ('done', 'skipped')
+ORDER BY at, step_key;

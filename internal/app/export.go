@@ -35,6 +35,19 @@ const (
 	maxStudyLog    = 5000 // study log entries
 )
 
+// Years an imported time may have, in UTC. Later code formats times as
+// RFC3339 and parses them back, which fails outside this range.
+const (
+	minImportYear = 1970
+	maxImportYear = 9999
+)
+
+// importTime converts t to UTC and reports whether its UTC year is in range.
+func importTime(t time.Time) (time.Time, bool) {
+	u := t.UTC()
+	return u, u.Year() >= minImportYear && u.Year() <= maxImportYear
+}
+
 // Export is the portable JSON form of one profile: its skills, goal,
 // requirements, gap overrides, step completions and latest path. Generated
 // topics are per skill, not per profile, so they are not included.
@@ -189,11 +202,22 @@ func (s *Service) Export(ctx context.Context, profileID int64) (Export, error) {
 	for _, r := range ov.Add {
 		e.Overrides.Add = append(e.Overrides.Add, ExportSkillLevel{SkillID: r.SkillID, Level: r.Level})
 	}
+	// Capped so that Import accepts the file: the newest completions win.
+	if len(cs) > maxListLen {
+		cs = slices.Clone(cs)
+		slices.SortStableFunc(cs, func(a, b path.Completion) int { return b.At.Compare(a.At) })
+		cs = cs[:maxListLen]
+		slices.SortFunc(cs, func(a, b path.Completion) int { return strings.Compare(a.Key, b.Key) })
+	}
 	for _, c := range cs {
 		e.Completions = append(e.Completions, ExportCompletion{Key: c.Key, Status: c.Status, At: c.At})
 	}
-	for _, k := range slices.Sorted(maps.Keys(prog)) {
+	for _, k := range slices.Sorted(maps.Keys(prog))[:min(len(prog), maxProgress)] {
 		e.Progress = append(e.Progress, ExportProgress{Key: k, Minutes: prog[k].Minutes, Parts: prog[k].Parts})
+	}
+	// The log is oldest first: keep the newest entries, still in that order.
+	if len(logs) > maxStudyLog {
+		logs = logs[len(logs)-maxStudyLog:]
 	}
 	for _, l := range logs {
 		e.StudyLog = append(e.StudyLog, ExportStudyEntry{Key: l.Key, Kind: l.Kind, Minutes: l.Minutes, At: l.At})
@@ -303,7 +327,11 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 		if c.Key == "" || (c.Status != path.Done && c.Status != path.Skipped) {
 			return 0, invalid("completion %q has status %q", c.Key, c.Status)
 		}
-		cs = append(cs, path.Completion{Key: c.Key, Status: c.Status, At: c.At})
+		at, ok := importTime(c.At)
+		if !ok {
+			return 0, invalid("completion %q has a time outside %d..%d", c.Key, minImportYear, maxImportYear)
+		}
+		cs = append(cs, path.Completion{Key: c.Key, Status: c.Status, At: at})
 	}
 	progress := make([]path.Progress, 0, len(e.Progress))
 	seenProg := make(map[string]bool, len(e.Progress))
@@ -334,10 +362,12 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 			return 0, invalid("study log entry %q has minutes outside 0..%d", l.Key, maxStepMinutes)
 		}
 		// A missing or future time would fake streak days on the journey page.
-		if l.At.IsZero() || l.At.After(s.now(ctx).Add(24*time.Hour)) {
-			return 0, invalid("study log entry %q needs a time that is not in the future", l.Key)
+		// It is judged against the wall clock, not the demo clock.
+		at, ok := importTime(l.At)
+		if !ok || at.After(s.Clock().Add(24*time.Hour)) {
+			return 0, invalid("study log entry %q needs a time between 1970 and now", l.Key)
 		}
-		studyLog = append(studyLog, path.StudyEntry{Key: l.Key, Kind: l.Kind, Minutes: l.Minutes, At: l.At})
+		studyLog = append(studyLog, path.StudyEntry{Key: l.Key, Kind: l.Kind, Minutes: l.Minutes, At: at})
 	}
 	var np *path.Path
 	if e.Path != nil {
@@ -380,9 +410,17 @@ func (s *Service) importPath(ep ExportPath) (*path.Path, error) {
 		}
 		keys[st.Key] = true
 	}
-	np := &path.Path{Source: ep.Source, Provider: ep.Provider, CreatedAt: ep.CreatedAt}
+	created, ok := importTime(ep.CreatedAt)
+	if !ok {
+		return nil, invalid("created_at outside %d..%d", minImportYear, maxImportYear)
+	}
+	np := &path.Path{Source: ep.Source, Provider: ep.Provider, CreatedAt: created}
 	if ep.PlannedFinish != nil {
-		np.PlannedFinish = *ep.PlannedFinish
+		fin, ok := importTime(*ep.PlannedFinish)
+		if !ok {
+			return nil, invalid("planned_finish outside %d..%d", minImportYear, maxImportYear)
+		}
+		np.PlannedFinish = fin
 	}
 	for _, st := range ep.Steps {
 		if _, ok := s.Graph.Skill(st.SkillID); !ok {
