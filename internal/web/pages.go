@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -61,6 +62,8 @@ type dashView struct {
 	FeedURL string
 	// Journey feeds the strip at the top of the path card.
 	Journey journey.Journey
+	// Job is the regenerate job panel, set while a job runs for the profile.
+	Job *jobView
 }
 
 // badge describes where an AI-assisted result came from.
@@ -236,6 +239,10 @@ func (s *server) dashView(r *http.Request, id int64) (dashView, error) {
 	if s.opts.Demo && d.ClockOffset > 0 {
 		v.Simulated = d.Today.Format("Mon 2 Jan")
 	}
+	if j, ok := s.svc.RunningJob(id); ok {
+		jv := s.jobView(j)
+		v.Job = &jv
+	}
 	return v, nil
 }
 
@@ -286,6 +293,8 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	v.Notice = r.URL.Query().Get("notice")
 	if strings.HasPrefix(v.Notice, "🎉") || strings.HasPrefix(v.Notice, "🏅") {
 		v.NoticeKind = kindCelebrate
+	} else if strings.HasPrefix(v.Notice, "⚠") {
+		v.NoticeKind = "warn"
 	}
 	s.draw(w, r, http.StatusOK, "dashboard", v)
 }
@@ -470,7 +479,7 @@ func regenBase(r *http.Request) (int, error) {
 // the background paths share it.
 func regenOutcome(res app.Regenerated) outcome {
 	if res.Fallback != "" {
-		return outcome{fallback: res.Fallback, notice: fallbackText(res.Fallback) + ". Showing rule-based result."}
+		return outcome{fallback: res.Fallback, kind: "warn", notice: "⚠ " + fallbackText(res.Fallback) + ". Showing rule-based result."}
 	}
 	return outcome{}
 }
@@ -509,7 +518,7 @@ func (s *server) startRegenerate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) jobView(j app.Job) jobView {
-	return jobView{ProfileID: j.ProfileID, JobID: j.ID, Elapsed: int(max(0, time.Since(j.Started)/time.Second))}
+	return jobView{ProfileID: j.ProfileID, JobID: j.ID, Elapsed: int(j.Elapsed(s.svc.Clock()) / time.Second)}
 }
 
 // jobPage answers the polling request of the job panel: the panel while the
@@ -521,6 +530,9 @@ func (s *server) jobPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j, ok := s.svc.Job(id, r.PathValue("job"))
+	if _, perr := s.svc.Profile(r.Context(), id); errors.Is(perr, store.ErrNotFound) {
+		ok = false // the profile is gone: the job result has nowhere to go
+	}
 	if !ok {
 		// htmx does not swap error statuses, so the panel only learns that the
 		// job is gone when the answer is 200.

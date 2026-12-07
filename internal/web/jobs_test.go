@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Catlike14/stackbridge/internal/agent"
+	"github.com/Catlike14/stackbridge/internal/app"
 )
 
 var jobHrefRE = regexp.MustCompile(`hx-get="(/profiles/\d+/jobs/[0-9a-f]+)"`)
@@ -134,7 +136,7 @@ func TestJobFallbackNoticeMatchesSync(t *testing.T) {
 
 	rec := f.pollJob(t, id, f.do("POST", idPath(id, "/path"), "base=2&ai=1", hxHdr))
 	b := rec.Body.String()
-	if !strings.Contains(b, `<div class="notice ok">`+html.EscapeString(syncNotice)+`</div>`) {
+	if !strings.Contains(b, `<div class="notice warn">`+html.EscapeString(syncNotice)+`</div>`) {
 		t.Errorf("job notice differs from the synchronous one %q:\n%.1200s", syncNotice, b)
 	}
 	want := "⚠ AI returned invalid output. Showing rule-based result."
@@ -179,5 +181,65 @@ func TestRulesRegenerateStaysSynchronous(t *testing.T) {
 	rec := f.do("POST", idPath(id, "/path"), "base=1&ai=0", hxHdr)
 	if strings.Contains(rec.Body.String(), "regen-job") || !strings.Contains(rec.Body.String(), "⚙ rules") {
 		t.Errorf("rules regenerate = %d:\n%.400s", rec.Code, rec.Body)
+	}
+}
+
+func TestJobPanelSurvivesDashRerender(t *testing.T) {
+	f := newFixture(t, true)
+	id := f.seed(t)
+	g := gated(t, f)
+	rec := f.do("POST", idPath(id, "/path"), "base=1&ai=1", hxHdr)
+	if !strings.Contains(rec.Body.String(), `id="regen-job"`) {
+		t.Fatalf("no panel: %.300s", rec.Body)
+	}
+	rec = f.do("POST", idPath(id, "/steps/"+bigStepKey(t, f, id)+"/progress"), "minutes=5", hxHdr)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `id="regen-job"`) || !strings.Contains(rec.Body.String(), `id="regen-slot"`) {
+		t.Errorf("dash re-render lost the panel: %d %.300s", rec.Code, rec.Body)
+	}
+	if page := f.do("GET", idPath(id, ""), "", nil); !strings.Contains(page.Body.String(), `id="regen-job"`) {
+		t.Error("reload lost the panel")
+	}
+	close(g.release)
+	done := f.pollJob(t, id, f.do("GET", jobHrefRE.FindStringSubmatch(rec.Body.String())[1], "", hxHdr))
+	if strings.Contains(done.Body.String(), `id="regen-job"`) {
+		t.Error("final dash still has the panel")
+	}
+	if page := f.do("GET", idPath(id, ""), "", nil); strings.Contains(page.Body.String(), `id="regen-job"`) {
+		t.Error("page after the job still has the panel")
+	}
+}
+
+func TestJobProfileDeletedShowsExpired(t *testing.T) {
+	f := newFixture(t, true)
+	id := f.seed(t)
+	g := gated(t, f)
+	rec := f.do("POST", idPath(id, "/path"), "base=1&ai=1", hxHdr)
+	href := jobHrefRE.FindStringSubmatch(rec.Body.String())[1]
+	if d := f.do("POST", idPath(id, "/delete"), "", hxHdr); d.Code >= 400 {
+		t.Fatalf("delete = %d", d.Code)
+	}
+	close(g.release)
+	time.Sleep(100 * time.Millisecond)
+	poll := f.do("GET", href, "", hxHdr)
+	if poll.Code != 200 || !strings.Contains(poll.Body.String(), "This job has expired") {
+		t.Errorf("poll = %d %.300s", poll.Code, poll.Body)
+	}
+}
+
+func TestStartRegenerateShuttingDown(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = f.svc.Shutdown(ctx)
+	rec := f.do("POST", idPath(id, "/path"), "base=1&ai=1", hxHdr)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Server is restarting — try again") || !strings.Contains(rec.Body.String(), "notice warn") {
+		t.Errorf("= %d %.300s", rec.Code, rec.Body)
+	}
+}
+
+func TestStatusForShuttingDown(t *testing.T) {
+	if got := statusFor(fmt.Errorf("x: %w", app.ErrShuttingDown)); got != http.StatusServiceUnavailable {
+		t.Errorf("status = %d", got)
 	}
 }

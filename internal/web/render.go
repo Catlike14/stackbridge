@@ -149,6 +149,8 @@ func statusFor(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, errBadRequest):
 		return http.StatusBadRequest
+	case errors.Is(err, app.ErrShuttingDown):
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusInternalServerError
 }
@@ -172,6 +174,8 @@ func userMessage(err error) string {
 		return "Path changed meanwhile — reload"
 	case http.StatusNotFound:
 		return "Not found."
+	case http.StatusServiceUnavailable:
+		return "Server is restarting — try again"
 	}
 	_, msg, found := strings.Cut(err.Error(), profile.ErrInvalid.Error()+": ")
 	if found {

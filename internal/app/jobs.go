@@ -48,6 +48,14 @@ type Job struct {
 	Finished time.Time
 }
 
+// Elapsed is how long the job has been running at now (a Service.Clock value).
+func (j Job) Elapsed(now time.Time) time.Duration {
+	if !j.Finished.IsZero() {
+		now = j.Finished
+	}
+	return max(0, now.Sub(j.Started))
+}
+
 // jobRegistry holds the jobs of one Service. The zero value is ready to use.
 type jobRegistry struct {
 	mu      sync.Mutex
@@ -58,9 +66,9 @@ type jobRegistry struct {
 	wg      sync.WaitGroup
 }
 
-// clock returns the wall time used for job bookkeeping. Unlike now it ignores
+// Clock returns the wall time used for job bookkeeping. Unlike now it ignores
 // the demo clock offset, so a job never ages when the demo clock moves.
-func (s *Service) clock() time.Time {
+func (s *Service) Clock() time.Time {
 	if s.Now != nil {
 		return s.Now()
 	}
@@ -78,6 +86,7 @@ func (s *Service) StartRegenerate(ctx context.Context, id int64, base int) (Job,
 	if r.closed {
 		return Job{}, ErrShuttingDown
 	}
+	r.purge(s.Clock())
 	if jid, ok := r.running[id]; ok {
 		return *r.jobs[jid], nil
 	}
@@ -85,7 +94,7 @@ func (s *Service) StartRegenerate(ctx context.Context, id int64, base int) (Job,
 	if err != nil {
 		return Job{}, err
 	}
-	j := &Job{ID: jid, ProfileID: id, State: JobRunning, Started: s.clock()}
+	j := &Job{ID: jid, ProfileID: id, State: JobRunning, Started: s.Clock()}
 	jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.jobTimeout())
 	if r.jobs == nil {
 		r.jobs = map[string]*Job{}
@@ -120,7 +129,7 @@ func (s *Service) runJob(ctx context.Context, j *Job, base int) {
 	res, err := s.Regenerate(ctx, j.ProfileID, base, true)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	j.Result, j.Err, j.Finished = res, err, s.clock()
+	j.Result, j.Err, j.Finished = res, err, s.Clock()
 	j.State = JobDone
 	if err != nil {
 		j.State = JobFailed
@@ -134,6 +143,28 @@ func (s *Service) runJob(ctx context.Context, j *Job, base int) {
 	}
 }
 
+// purge drops finished jobs older than the retention. The caller holds mu.
+func (r *jobRegistry) purge(now time.Time) {
+	for k, j := range r.jobs {
+		if j.State != JobRunning && now.Sub(j.Finished) > jobRetention {
+			delete(r.jobs, k)
+		}
+	}
+}
+
+// RunningJob returns the running job of the profile, if there is one. The job
+// leaves the running state under the same lock that marks it finished.
+func (s *Service) RunningJob(id int64) (Job, bool) {
+	r := &s.jobs
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	jid, ok := r.running[id]
+	if !ok {
+		return Job{}, false
+	}
+	return *r.jobs[jid], true
+}
+
 // Job returns a snapshot of the job. It reports false for an unknown job and
 // for a job of another profile. Finished jobs older than ten minutes are
 // purged first.
@@ -141,12 +172,7 @@ func (s *Service) Job(id int64, jobID string) (Job, bool) {
 	r := &s.jobs
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := s.clock()
-	for k, j := range r.jobs {
-		if j.State != JobRunning && now.Sub(j.Finished) > jobRetention {
-			delete(r.jobs, k)
-		}
-	}
+	r.purge(s.Clock())
 	j, ok := r.jobs[jobID]
 	if !ok || j.ProfileID != id {
 		return Job{}, false
