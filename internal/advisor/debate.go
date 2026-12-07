@@ -63,17 +63,21 @@ type debateOutput struct {
 // it or proposing a new order of the open steps. The fallback always defends.
 func (a *Advisor) Debate(ctx context.Context, p profile.Profile, steps []path.Step, message string) Result[DebateReply] {
 	open := openSteps(steps)
+	message = strings.TrimSpace(message)
+	if len(open) < 2 || message == "" {
+		return Result[DebateReply]{Value: ruleDebate(open), Fallback: "Nothing to debate"}
+	}
 	var b strings.Builder
 	b.WriteString(a.profileBlock(p))
 	b.WriteString("Current order of open steps (key | title | requires):\n")
 	for i, s := range open {
 		fmt.Fprintf(&b, "%d. %s | %s | requires: %s\n", i+1, s.Key, s.Title, requiresText(s))
 	}
-	fmt.Fprintf(&b, "\nDeveloper's message: %q\n\nReturn {\"verdict\",\"message\",\"order\"}.", clip(strings.TrimSpace(message), maxUserMessage))
+	fmt.Fprintf(&b, "\nDeveloper's message: %q\n\nReturn {\"verdict\",\"message\",\"order\"}.", clip(message, maxUserMessage))
 
 	req := agent.Request{Feature: featureDebate, System: debateSystem, Prompt: b.String(), Schema: json.RawMessage(debateSchema)}
 	reply, provider, err := ask(ctx, a, req, func(raw json.RawMessage) (DebateReply, error) {
-		return parseDebate(steps, raw)
+		return parseDebate(steps, open, raw)
 	})
 	if err == nil {
 		return Result[DebateReply]{Value: reply, AI: true, Provider: provider}
@@ -88,7 +92,7 @@ func requiresText(s path.Step) string {
 	return strings.Join(s.Requires, ", ")
 }
 
-func parseDebate(steps []path.Step, raw json.RawMessage) (DebateReply, error) {
+func parseDebate(steps, open []path.Step, raw json.RawMessage) (DebateReply, error) {
 	var out debateOutput
 	if err := decodeStrict(raw, &out); err != nil {
 		return DebateReply{}, err
@@ -110,6 +114,9 @@ func parseDebate(steps []path.Step, raw json.RawMessage) (DebateReply, error) {
 		}
 		if err := checkPrerequisites(reordered); err != nil {
 			return DebateReply{}, err
+		}
+		if sameOrder(open, out.Order) {
+			return DebateReply{Verdict: VerdictDefend, Message: msg}, nil
 		}
 		return DebateReply{Verdict: VerdictReorder, Message: msg, Order: slices.Clone(out.Order)}, nil
 	default:
@@ -136,15 +143,33 @@ func checkPrerequisites(steps []path.Step) error {
 	return nil
 }
 
-// ruleDebate defends the order using the first two open steps.
+// sameOrder reports whether order lists the open steps in their current order.
+func sameOrder(open []path.Step, order []string) bool {
+	if len(open) != len(order) {
+		return false
+	}
+	for i, s := range open {
+		if s.Key != order[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// ruleDebate defends the order, citing the first real prerequisite pair among
+// the open steps, or else the gap priority and curriculum order.
 func ruleDebate(open []path.Step) DebateReply {
-	if len(open) < 2 {
-		return DebateReply{Verdict: VerdictDefend, Message: "The path has too few open steps to reorder; keep going in this order."}
+	pos := make(map[string]int, len(open))
+	for i, s := range open {
+		pos[s.Key] = i
 	}
-	first, second := open[0], open[1]
-	msg := fmt.Sprintf("%s comes before %s because %s builds on it.", first.Title, second.Title, second.Title)
-	if slices.Contains(second.Requires, first.Key) {
-		msg += " It is a listed prerequisite."
+	for i, s := range open {
+		for _, r := range s.Requires {
+			if j, ok := pos[r]; ok && j < i {
+				return DebateReply{Verdict: VerdictDefend, Message: fmt.Sprintf(
+					"%s comes before %s because %s builds on it.", open[j].Title, s.Title, s.Title)}
+			}
+		}
 	}
-	return DebateReply{Verdict: VerdictDefend, Message: msg}
+	return DebateReply{Verdict: VerdictDefend, Message: "No step here depends directly on another; the order follows gap priority (foundational skills first) and then the curriculum order."}
 }

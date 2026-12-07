@@ -74,7 +74,7 @@ func (a *Advisor) InterpretGoal(ctx context.Context, kind profile.GoalKind, text
 			return Result[[]catalog.Requirement]{Value: goal.Requires, Fallback: reason}
 		}
 	}
-	return Result[[]catalog.Requirement]{Value: []catalog.Requirement{}, Fallback: noGoalMatch}
+	return Result[[]catalog.Requirement]{Value: []catalog.Requirement{}, Fallback: reason + ". " + noGoalMatch}
 }
 
 func (a *Advisor) parseGoal(raw json.RawMessage) ([]catalog.Requirement, error) {

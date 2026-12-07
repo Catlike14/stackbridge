@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Catlike14/stackbridge/internal/agent"
 	"github.com/Catlike14/stackbridge/internal/profile"
 )
 
@@ -45,7 +44,7 @@ func TestInterpretGoalUnknownSkillFallsBack(t *testing.T) {
 func TestInterpretGoalNoMatch(t *testing.T) {
 	a, _ := newAdvisor(t, nil)
 	res := a.InterpretGoal(context.Background(), profile.GoalRole, "zzz qqq")
-	if res.AI || len(res.Value) != 0 || res.Fallback != "Couldn't map the goal; pick a template" {
+	if res.AI || len(res.Value) != 0 || res.Fallback != "No AI provider installed. Couldn't map the goal; pick a template" {
 		t.Fatalf("result = %+v", res)
 	}
 }
@@ -63,5 +62,4 @@ func TestInterpretGoalRejects(t *testing.T) {
 			}
 		})
 	}
-	_ = agent.Fallback
 }

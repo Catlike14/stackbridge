@@ -24,10 +24,12 @@ func TestCoachAI(t *testing.T) {
 
 func TestCoachRejects(t *testing.T) {
 	for name, out := range map[string]string{
-		"short exercise": `{"exercise":"do it","read":["x"],"done_when":"d"}`,
-		"no read":        `{"exercise":"Write a small Go CLI that reads a file and counts words.","read":[],"done_when":"d"}`,
-		"too many read":  `{"exercise":"Write a small Go CLI that reads a file and counts words.","read":["a","b","c","d"],"done_when":"d"}`,
-		"no done":        `{"exercise":"Write a small Go CLI that reads a file and counts words.","read":["a"],"done_when":""}`,
+		"short exercise":  `{"exercise":"do it","read":["x"],"done_when":"d"}`,
+		"no read":         `{"exercise":"Write a small Go CLI that reads a file and counts words.","read":[],"done_when":"d"}`,
+		"too many read":   `{"exercise":"Write a small Go CLI that reads a file and counts words.","read":["a","b","c","d"],"done_when":"d"}`,
+		"long read item":  `{"exercise":"Write a small Go CLI that reads a file and counts words.","read":["` + strings.Repeat("x", 201) + `"],"done_when":"d"}`,
+		"blank read item": `{"exercise":"Write a small Go CLI that reads a file and counts words.","read":["  "],"done_when":"d"}`,
+		"no done":         `{"exercise":"Write a small Go CLI that reads a file and counts words.","read":["a"],"done_when":""}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, _ := newAdvisor(t, &fakeCompleter{out: out})

@@ -15,6 +15,7 @@ const (
 	minExercise = 20
 	maxExercise = 800
 	maxRead     = 3
+	maxReadItem = 200
 )
 
 const coachSystem = `You are a practical coach for one learning step. Write a single hands-on
@@ -79,11 +80,15 @@ func parseCoach(raw json.RawMessage) (CoachCard, error) {
 	if n := len(c.Read); n < 1 || n > maxRead {
 		return CoachCard{}, fmt.Errorf("%d read items, want 1..%d", n, maxRead)
 	}
-	for _, r := range c.Read {
-		if strings.TrimSpace(r) == "" {
-			return CoachCard{}, fmt.Errorf("empty read item")
+	read := make([]string, len(c.Read))
+	for i, r := range c.Read {
+		r = strings.TrimSpace(r)
+		if r == "" || runeLen(r) > maxReadItem {
+			return CoachCard{}, fmt.Errorf("read item %d is empty or longer than %d characters", i+1, maxReadItem)
 		}
+		read[i] = r
 	}
+	c.Read = read
 	if c.DoneWhen == "" {
 		return CoachCard{}, fmt.Errorf("empty done_when")
 	}

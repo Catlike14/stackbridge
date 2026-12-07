@@ -57,6 +57,38 @@ func TestDebateReorderMustBePermutation(t *testing.T) {
 	}
 }
 
+func TestDebateFallbackUnrelatedSteps(t *testing.T) {
+	a, _ := newAdvisor(t, nil)
+	steps := []path.Step{step("x", 30, false), step("y", 30, false)}
+	res := a.Debate(context.Background(), phpProfile(), steps, "why?")
+	if res.AI || res.Value.Verdict != "defend" || strings.Contains(res.Value.Message, "builds on it") ||
+		!strings.Contains(res.Value.Message, "gap priority") {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestDebateSameOrderBecomesDefend(t *testing.T) {
+	a, _ := newAdvisor(t, &fakeCompleter{out: `{"verdict":"reorder","message":"ok","order":["a","b","c"]}`})
+	res := a.Debate(context.Background(), phpProfile(), debateSteps(), "x")
+	if !res.AI || res.Value.Verdict != "defend" || len(res.Value.Order) != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestDebateSkipsLLMWhenNothingToDebate(t *testing.T) {
+	f := &fakeCompleter{out: `{}`}
+	a, rec := newAdvisor(t, f)
+	if res := a.Debate(context.Background(), phpProfile(), debateSteps(), "  "); res.AI || res.Value.Verdict != "defend" {
+		t.Fatalf("result = %+v", res)
+	}
+	if res := a.Debate(context.Background(), phpProfile(), debateSteps()[:1], "hi"); res.AI {
+		t.Fatalf("result = %+v", res)
+	}
+	if f.request().Feature != "" || len(rec.runs) != 0 {
+		t.Error("LLM called or run recorded")
+	}
+}
+
 func TestDebateFallbackDefends(t *testing.T) {
 	a, rec := newAdvisor(t, nil)
 	res := a.Debate(context.Background(), phpProfile(), debateSteps(), "x")

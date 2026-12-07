@@ -57,8 +57,8 @@ type Advisor struct {
 
 // ask runs one feature through the chain. parse decodes and validates the
 // output; it runs inside the chain (so a bad answer moves on to the next
-// provider) and again on the accepted output. On failure it returns ok false
-// and the chain error.
+// provider) and again on the accepted output. On failure it returns the chain
+// error, or an error wrapping agent.ErrInvalidOutput.
 func ask[T any](ctx context.Context, a *Advisor, req agent.Request, parse func(json.RawMessage) (T, error)) (v T, provider string, err error) {
 	if a.Chain == nil {
 		return v, "", agent.ErrNoProvider
@@ -72,7 +72,7 @@ func ask[T any](ctx context.Context, a *Advisor, req agent.Request, parse func(j
 	}
 	v, err = parse(res.Output)
 	if err != nil {
-		return v, "", fmt.Errorf("%w: %v", agent.ErrInvalidOutput, err)
+		return v, "", fmt.Errorf("%w: %w", agent.ErrInvalidOutput, err)
 	}
 	return v, res.Provider, nil
 }
