@@ -119,6 +119,8 @@ func (r *renderer) render(w http.ResponseWriter, status int, name string, data a
 		return fmt.Errorf("rendering %q: %w", name, err)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// Pages and fragments can carry the calendar feed token.
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 	return nil
@@ -149,7 +151,7 @@ func statusFor(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, errBadRequest):
 		return http.StatusBadRequest
-	case errors.Is(err, app.ErrShuttingDown):
+	case errors.Is(err, app.ErrShuttingDown), errors.Is(err, app.ErrBusy):
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusInternalServerError
@@ -175,6 +177,9 @@ func userMessage(err error) string {
 	case http.StatusNotFound:
 		return "Not found."
 	case http.StatusServiceUnavailable:
+		if errors.Is(err, app.ErrBusy) {
+			return "Another AI job is running — try again shortly"
+		}
 		return "Server is restarting — try again"
 	}
 	_, msg, found := strings.Cut(err.Error(), profile.ErrInvalid.Error()+": ")

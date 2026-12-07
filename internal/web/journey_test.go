@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/Catlike14/stackbridge/internal/app"
 	"github.com/Catlike14/stackbridge/internal/path"
 	"github.com/Catlike14/stackbridge/internal/profile"
 	"github.com/Catlike14/stackbridge/internal/skillgraph"
@@ -364,5 +367,40 @@ func TestProgressMilestoneNotice(t *testing.T) {
 	rec = f.do("POST", idPath(id, "/steps/"+key+"/progress"), "minutes=5", hx)
 	if strings.Contains(rec.Body.String(), "🏅") {
 		t.Error("second part repeated the milestone")
+	}
+}
+
+func TestHTMLResponsesNoStore(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	hx := map[string]string{"HX-Request": "true"}
+	for _, target := range []string{"/", idPath(id, ""), idPath(id, "/journey")} {
+		if got := f.do("GET", target, "", nil).Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Errorf("GET %s Cache-Control = %q", target, got)
+		}
+	}
+	keys := firstStageKeys(t, f, id)
+	rec := f.do("POST", idPath(id, "/steps/"+keys[0]), "status=done", hx)
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("fragment Cache-Control = %q", got)
+	}
+}
+
+func TestStreakWording(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	if !strings.Contains(b, "No streak yet") || strings.Contains(b, "0-day") {
+		t.Errorf("zero streak wording wrong:\n%.300s", b)
+	}
+}
+
+func TestBusyMapsTo503(t *testing.T) {
+	err := fmt.Errorf("starting: %w", app.ErrBusy)
+	if got := statusFor(err); got != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", got)
+	}
+	if got := userMessage(err); got != "Another AI job is running — try again shortly" {
+		t.Errorf("message = %q", got)
 	}
 }
