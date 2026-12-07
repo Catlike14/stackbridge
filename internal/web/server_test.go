@@ -1,0 +1,331 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Catlike14/stackbridge/internal/advisor"
+	"github.com/Catlike14/stackbridge/internal/agent"
+	"github.com/Catlike14/stackbridge/internal/app"
+	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/profile"
+	"github.com/Catlike14/stackbridge/internal/skillgraph"
+	"github.com/Catlike14/stackbridge/internal/store"
+)
+
+const skPHP = 1
+
+var keyRE = regexp.MustCompile(`"key":"([^"]+)"`)
+
+// fakeAI shortens the first open step on "transfer" and is unavailable otherwise.
+type fakeAI struct{}
+
+func (fakeAI) Name() string { return "fake" }
+
+func (fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+	if req.Feature != "transfer" {
+		return nil, agent.ErrUnavailable
+	}
+	m := keyRE.FindStringSubmatch(req.Prompt)
+	if m == nil {
+		return json.RawMessage(`{"adjustments":[]}`), nil
+	}
+	return json.RawMessage(`{"adjustments":[{"key":"` + m[1] +
+		`","mode":"shorten","minutes":5,"reason":"You know this from PHP","evidence_skill_id":1}]}`), nil
+}
+
+type fixture struct {
+	h      http.Handler
+	svc    *app.Service
+	faults *agent.FaultSwitch
+}
+
+func newFixture(t *testing.T, demo bool) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	g, err := skillgraph.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog.Load(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "sb.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	chain := &agent.Chain{
+		Providers:      []agent.Completer{fakeAI{}},
+		AttemptTimeout: time.Second,
+		Deadline:       2 * time.Second,
+		Recorder:       st,
+	}
+	svc := &app.Service{
+		Store: st, Graph: g, Catalog: cat,
+		Advisor: &advisor.Advisor{Chain: chain, Graph: g, Catalog: cat, Recorder: st},
+	}
+	faults := &agent.FaultSwitch{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return &fixture{h: NewServer(svc, faults, demo, log), svc: svc, faults: faults}
+}
+
+func (f *fixture) do(method, target, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		if strings.HasPrefix(body, "{") {
+			req.Header.Set("Content-Type", "application/json")
+		} else {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	return rec
+}
+
+// seed creates the PHP developer profile with the Go goal and a first path.
+func (f *fixture) seed(t *testing.T) int64 {
+	t.Helper()
+	ctx := context.Background()
+	id, err := f.svc.CreateProfile(ctx, profile.Profile{
+		Name: "Ada Seed", YearsExperience: 8, HomeSkillID: skPHP, DailyMinutes: 60,
+		Skills: []profile.SkillLevel{{SkillID: skPHP, Level: profile.Expert}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Regenerate(ctx, id, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func idPath(id int64, suffix string) string { return "/profiles/" + itoa(id) + suffix }
+
+func TestCreateProfileAPI(t *testing.T) {
+	f := newFixture(t, false)
+	body := `{"name":"Grace","years_experience":5,"home_skill_id":1,"daily_minutes":45,"skills":[{"skill_id":1,"level":4}]}`
+	rec := f.do("POST", "/api/v1/profiles", body, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.ID == 0 {
+		t.Fatalf("body = %s, err %v", rec.Body, err)
+	}
+	rec = f.do("GET", "/api/v1/profiles/"+itoa(out.ID), "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"daily_minutes":45`) {
+		t.Fatalf("get = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestInvalidProfile422(t *testing.T) {
+	f := newFixture(t, false)
+	rec := f.do("POST", "/api/v1/profiles", `{"name":"","years_experience":5,"daily_minutes":45}`, nil)
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), `"error"`) {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+	rec = f.do("POST", "/api/v1/profiles", `{"name":"x","bogus":1}`, nil)
+	if rec.Code != 400 {
+		t.Errorf("unknown field status = %d, want 400", rec.Code)
+	}
+}
+
+func TestDashboardHTML(t *testing.T) {
+	f := newFixture(t, true)
+	id := f.seed(t)
+	rec := f.do("GET", idPath(id, ""), "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	b := rec.Body.String()
+	for _, want := range []string{"Ada Seed", "Skill profile", "Goal", "Gap analysis", "Learning path",
+		"✨ AI · fake", "Next up", "Regenerate with AI", "Regenerate (rules only)", "Coach me", "saved", "Agent log", "<datalist"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("dashboard lacks %q", want)
+		}
+	}
+}
+
+func TestHTMXPartial(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	form := url.Values{"skill": {"Docker"}, "level": {"3"}}.Encode()
+	rec := f.do("POST", idPath(id, "/gaps"), form, map[string]string{"HX-Request": "true"})
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "<html") || !strings.Contains(rec.Body.String(), "Gap analysis") {
+		t.Errorf("expected a partial with the gaps section, got %.200s", rec.Body)
+	}
+	rec = f.do("POST", idPath(id, "/gaps"), form, nil)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != idPath(id, "") {
+		t.Errorf("non-HX = %d -> %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestStale409(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	rec := f.do("POST", "/api/v1/profiles/"+itoa(id)+"/path", `{"base":0,"ai":false}`, nil)
+	if rec.Code != 409 {
+		t.Fatalf("json status = %d, body %s", rec.Code, rec.Body)
+	}
+	rec = f.do("POST", idPath(id, "/path"), "base=0&ai=0", map[string]string{"HX-Request": "true"})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Path changed meanwhile") ||
+		rec.Header().Get("HX-Retarget") != "#notice" {
+		t.Errorf("htmx stale = %d %q %s", rec.Code, rec.Header().Get("HX-Retarget"), rec.Body)
+	}
+	rec = f.do("POST", idPath(id, "/path"), "base=0&ai=0", nil)
+	if rec.Code != 409 {
+		t.Errorf("html stale = %d", rec.Code)
+	}
+}
+
+func TestUnknownProfile404(t *testing.T) {
+	f := newFixture(t, false)
+	for _, target := range []string{"/api/v1/profiles/999", "/profiles/999", "/api/v1/profiles/abc"} {
+		if rec := f.do("GET", target, "", nil); rec.Code != 404 {
+			t.Errorf("GET %s = %d, want 404", target, rec.Code)
+		}
+	}
+}
+
+func TestStaticHTMX(t *testing.T) {
+	f := newFixture(t, false)
+	rec := f.do("GET", "/static/htmx.min.js", "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") {
+		t.Fatalf("htmx = %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec = f.do("GET", "/static/app.css", "", nil); rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Type"), "css") {
+		t.Errorf("css = %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestPagesRender(t *testing.T) {
+	f := newFixture(t, true)
+	empty, err := f.svc.CreateProfile(context.Background(), profile.Profile{Name: "Empty", DailyMinutes: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := f.seed(t)
+	hx := map[string]string{"HX-Request": "true"}
+	first := firstStepKey(t, f, id)
+	cases := []struct {
+		name, method, target, body string
+		hdr                        map[string]string
+		want                       string
+	}{
+		{"profiles", "GET", "/", "", nil, "Create profile"},
+		{"empty dashboard", "GET", idPath(empty, ""), "", nil, "No learning path yet"},
+		{"agent", "GET", "/agent", "", nil, "Fault injection"},
+		{"coach", "GET", idPath(id, "/steps/"+first+"/coach"), "", hx, "Done when"},
+		{"debate", "POST", idPath(id, "/debate"), "message=Why+so+long", hx, "You asked"},
+		{"status", "POST", idPath(id, "/steps/"+first), "status=done", hx, "Learning path"},
+		{"goal text", "POST", idPath(id, "/goal"), "kind=stack&text=Rust+services", hx, "Goal"},
+		{"goal template", "POST", idPath(id, "/goal"), "template=go-backend", hx, "Goal"},
+		{"profile update", "POST", idPath(id, ""), "name=Ada&years=9&home=PHP&daily=50&skill=PHP&level=5", hx, "Skill profile"},
+		{"regenerate rules", "POST", idPath(id, "/path"), "base=1&ai=0", hx, "⚙ rules"},
+		{"remove gap", "POST", idPath(id, "/gaps/13/remove"), "", hx, "Gap analysis"},
+		{"fault", "POST", "/agent/fault", "mode=garbage", hx, "garbage"},
+		{"bad fault", "POST", "/agent/fault", "mode=nope", hx, "Unknown fault mode"},
+		{"invalid profile", "POST", idPath(id, ""), "name=&years=1&daily=50", hx, "name is required"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := f.do(c.method, c.target, c.body, c.hdr)
+			if rec.Code != 200 {
+				t.Fatalf("status = %d, body %.300s", rec.Code, rec.Body)
+			}
+			if !strings.Contains(rec.Body.String(), c.want) {
+				t.Errorf("body lacks %q:\n%.600s", c.want, rec.Body)
+			}
+		})
+	}
+	if f.faults.Mode() != agent.FaultGarbage {
+		t.Errorf("fault mode = %q", f.faults.Mode())
+	}
+}
+
+func TestDemoFlagReachesTemplates(t *testing.T) {
+	for _, demo := range []bool{true, false} {
+		f := newFixture(t, demo)
+		got := strings.Contains(f.do("GET", "/", "", nil).Body.String(), "Demo mode")
+		if got != demo {
+			t.Errorf("demo=%v: banner present = %v", demo, got)
+		}
+	}
+}
+
+func TestJSONFlow(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	base := "/api/v1/profiles/" + itoa(id)
+	for _, c := range []struct{ method, target, body string }{
+		{"GET", "/api/v1/profiles", ""},
+		{"GET", base + "/gaps", ""},
+		{"GET", base + "/path", ""},
+		{"GET", "/api/v1/skills?q=doc", ""},
+		{"GET", "/api/v1/agent/runs", ""},
+		{"POST", base + "/gaps", `{"skill_id":13,"level":4}`},
+		{"PUT", base + "/steps/" + firstStepKey(t, f, id), `{"status":"done"}`},
+		{"POST", base + "/path", `{"base":1,"ai":false}`},
+		{"POST", base + "/debate", `{"message":"why?"}`},
+		{"PUT", base + "/goal", `{"template_id":"go-backend","kind":"stack","text":"Go backend"}`},
+		{"DELETE", base + "/gaps/13", ""},
+	} {
+		rec := f.do(c.method, c.target, c.body, nil)
+		if rec.Code/100 != 2 {
+			t.Errorf("%s %s = %d %s", c.method, c.target, rec.Code, rec.Body)
+		} else if rec.Code != 204 && !json.Valid(rec.Body.Bytes()) {
+			t.Errorf("%s %s: invalid JSON %s", c.method, c.target, rec.Body)
+		}
+	}
+	rec := f.do("PUT", base+"/steps/nope", `{"status":"done"}`, nil)
+	if rec.Code != 404 {
+		t.Errorf("unknown step = %d", rec.Code)
+	}
+	rec = f.do("PUT", base+"/steps/"+firstStepKey(t, f, id), `{"status":"weird"}`, nil)
+	if rec.Code != 422 {
+		t.Errorf("bad status = %d", rec.Code)
+	}
+}
+
+func TestRecoverPanic(t *testing.T) {
+	h := recoverMiddleware(slog.New(slog.NewTextHandler(io.Discard, nil)),
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != 500 {
+		t.Errorf("status = %d", rec.Code)
+	}
+}
+
+func firstStepKey(t *testing.T, f *fixture, id int64) string {
+	t.Helper()
+	d, err := f.svc.Dashboard(context.Background(), id)
+	if err != nil || len(d.Path.Steps) == 0 {
+		t.Fatalf("dashboard: %v", err)
+	}
+	return d.Path.Steps[0].Key
+}

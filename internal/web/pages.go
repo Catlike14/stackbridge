@@ -1,0 +1,517 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/Catlike14/stackbridge/internal/advisor"
+	"github.com/Catlike14/stackbridge/internal/agent"
+	"github.com/Catlike14/stackbridge/internal/app"
+	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/path"
+	"github.com/Catlike14/stackbridge/internal/profile"
+	"github.com/Catlike14/stackbridge/internal/skillgraph"
+	"github.com/Catlike14/stackbridge/internal/store"
+)
+
+// runLimit is how many agent runs the log page shows.
+const runLimit = 50
+
+var levels = []profile.Level{profile.Novice, profile.Beginner, profile.Intermediate, profile.Advanced, profile.Expert}
+
+// base is embedded in every page view for the layout.
+type base struct {
+	Title string
+	Demo  bool
+}
+
+type profilesView struct {
+	base
+	Profiles []profile.Profile
+	Skills   []skillgraph.Skill
+	Levels   []profile.Level
+}
+
+type dashView struct {
+	base
+	app.Dashboard
+	Goals  []catalog.Goal
+	Skills []skillgraph.Skill
+	Levels []profile.Level
+	// Notice is a one-off message shown on top of the dashboard.
+	Notice string
+	// OOB makes the partial also refresh the #notice element out of band.
+	OOB bool
+	// Fallback is why the last AI call was replaced by rules, if it was.
+	Fallback string
+}
+
+// badge describes where an AI-assisted result came from.
+type badge struct {
+	Source, Provider, Fallback string
+	// RetryURL, when set, shows a "Retry with AI" button posting Base.
+	RetryURL string
+	Base     int
+}
+
+func (v dashView) Badge() badge {
+	return badge{
+		Source: v.Path.Source, Provider: v.Path.Provider, Fallback: v.Fallback,
+		RetryURL: "/profiles/" + itoa(v.Profile.ID) + "/path", Base: v.Path.Version,
+	}
+}
+
+type debateView struct {
+	ID      int64
+	Base    int
+	Message string
+	Reply   advisor.DebateReply
+	Titles  []string
+	Badge   badge
+}
+
+type coachView struct {
+	Step  path.Step
+	Card  advisor.CoachCard
+	Badge badge
+}
+
+type agentView struct {
+	base
+	Runs []agent.Run
+	Mode agent.FaultMode
+}
+
+type noticeView struct{ Kind, Message string }
+
+type errorView struct {
+	base
+	Status  int
+	Message string
+}
+
+func (s *server) base(title string) base { return base{Title: title, Demo: s.demo} }
+
+func isHX(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
+
+// fail renders err: a notice for htmx requests (retargeted, status 200 so htmx
+// swaps it), an error page otherwise.
+func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	status := statusFor(err)
+	if status == http.StatusInternalServerError {
+		s.log.Error("handler failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	}
+	msg := userMessage(err)
+	var rerr error
+	if isHX(r) {
+		w.Header().Set("HX-Retarget", "#notice")
+		w.Header().Set("HX-Reswap", "innerHTML")
+		kind := "warn"
+		if status == http.StatusInternalServerError {
+			kind = "error"
+		}
+		rerr = s.tpl.render(w, http.StatusOK, "notice", noticeView{Kind: kind, Message: msg})
+	} else {
+		rerr = s.tpl.render(w, status, "error", errorView{base: s.base("Error"), Status: status, Message: msg})
+	}
+	if rerr != nil {
+		s.log.Error("rendering error page", "err", rerr)
+		http.Error(w, msg, status)
+	}
+}
+
+func (s *server) draw(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
+	if err := s.tpl.render(w, status, name, data); err != nil {
+		s.fail(w, r, err)
+	}
+}
+
+func profileID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, fmt.Errorf("%w: bad profile id", store.ErrNotFound)
+	}
+	return id, nil
+}
+
+// parseForm limits and parses the request body.
+func parseForm(w http.ResponseWriter, r *http.Request) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	if err := r.ParseForm(); err != nil {
+		return fmt.Errorf("%w: reading form: %w", errBadRequest, err)
+	}
+	return nil
+}
+
+func invalid(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", profile.ErrInvalid, fmt.Sprintf(format, a...))
+}
+
+// outcome is what a mutation tells the dashboard to show.
+type outcome struct{ notice, fallback string }
+
+// mutate wraps a form action on one profile: parse, act, then answer with the
+// refreshed dashboard (htmx) or a redirect.
+func (s *server) mutate(act func(ctx context.Context, id int64, r *http.Request) (outcome, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := profileID(r)
+		if err == nil {
+			err = parseForm(w, r)
+		}
+		var out outcome
+		if err == nil {
+			out, err = act(r.Context(), id, r)
+		}
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if !isHX(r) {
+			http.Redirect(w, r, "/profiles/"+itoa(id), http.StatusSeeOther)
+			return
+		}
+		v, err := s.dashView(r.Context(), id)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		v.Notice, v.Fallback, v.OOB = out.notice, out.fallback, true
+		s.draw(w, r, http.StatusOK, "dash", v)
+	}
+}
+
+func (s *server) dashView(ctx context.Context, id int64) (dashView, error) {
+	d, err := s.svc.Dashboard(ctx, id)
+	if err != nil {
+		return dashView{}, err
+	}
+	return dashView{
+		base: s.base(d.Profile.Name), Dashboard: d, Goals: s.svc.Catalog.Goals(),
+		Skills: s.svc.Graph.All(), Levels: levels,
+	}, nil
+}
+
+func (s *server) profilesPage(w http.ResponseWriter, r *http.Request) {
+	ps, err := s.svc.Store.Profiles(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.draw(w, r, http.StatusOK, "profiles", profilesView{
+		base: s.base("Profiles"), Profiles: ps, Skills: s.svc.Graph.All(), Levels: levels,
+	})
+}
+
+func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
+	id, err := profileID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	v, err := s.dashView(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.draw(w, r, http.StatusOK, "dashboard", v)
+}
+
+// skillRef resolves a skill typed as a name or given as an id.
+func (s *server) skillRef(ref string) (int, error) {
+	ref = strings.TrimSpace(ref)
+	if n, err := strconv.Atoi(ref); err == nil {
+		if _, ok := s.svc.Graph.Skill(n); ok {
+			return n, nil
+		}
+	}
+	if sk, ok := s.svc.Graph.ByName(ref); ok {
+		return sk.ID, nil
+	}
+	return 0, invalid("unknown skill %q", ref)
+}
+
+func formInt(r *http.Request, field, label string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(r.FormValue(field)))
+	if err != nil {
+		return 0, invalid("%s must be a number", label)
+	}
+	return n, nil
+}
+
+// profileFromForm applies the submitted fields onto p.
+func (s *server) profileFromForm(r *http.Request, p profile.Profile) (profile.Profile, error) {
+	var err error
+	p.Name = strings.TrimSpace(r.FormValue("name"))
+	if p.YearsExperience, err = formInt(r, "years", "years of experience"); err != nil {
+		return p, err
+	}
+	if p.DailyMinutes, err = formInt(r, "daily", "daily minutes"); err != nil {
+		return p, err
+	}
+	p.HomeSkillID = 0
+	if home := strings.TrimSpace(r.FormValue("home")); home != "" {
+		if p.HomeSkillID, err = s.skillRef(home); err != nil {
+			return p, err
+		}
+	}
+	p.Skills = nil
+	names, lvls := r.Form["skill"], r.Form["level"]
+	for i, name := range names {
+		if strings.TrimSpace(name) == "" || i >= len(lvls) {
+			continue
+		}
+		lv, err := strconv.Atoi(lvls[i])
+		if err != nil {
+			return p, invalid("skill level must be a number")
+		}
+		if lv == 0 { // "remove" option
+			continue
+		}
+		id, err := s.skillRef(name)
+		if err != nil {
+			return p, err
+		}
+		p.Skills = append(p.Skills, profile.SkillLevel{SkillID: id, Level: profile.Level(lv)})
+	}
+	return p, nil
+}
+
+func (s *server) createProfilePage(w http.ResponseWriter, r *http.Request) {
+	if err := parseForm(w, r); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	p, err := s.profileFromForm(r, profile.Profile{})
+	var id int64
+	if err == nil {
+		id, err = s.svc.CreateProfile(r.Context(), p)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/profiles/"+itoa(id), http.StatusSeeOther)
+}
+
+func (s *server) updateProfilePage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		cur, err := s.svc.Store.Profile(ctx, id)
+		if err != nil {
+			return outcome{}, err
+		}
+		p, err := s.profileFromForm(r, cur)
+		if err != nil {
+			return outcome{}, err
+		}
+		return outcome{notice: "Profile saved."}, s.svc.UpdateProfile(ctx, p)
+	})(w, r)
+}
+
+func (s *server) goalPage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		tplID := strings.TrimSpace(r.FormValue("template"))
+		var goal profile.Goal
+		if tplID != "" {
+			g, ok := s.svc.Catalog.Goal(tplID)
+			if !ok {
+				return outcome{}, invalid("unknown goal template %q", tplID)
+			}
+			goal = profile.Goal{Kind: g.Kind, Text: g.Title}
+		} else {
+			goal = profile.Goal{Kind: profile.GoalKind(r.FormValue("kind")), Text: strings.TrimSpace(r.FormValue("text"))}
+			if goal.Text == "" {
+				return outcome{}, invalid("describe your goal or pick a template")
+			}
+		}
+		res, err := s.svc.SetGoal(ctx, id, goal, tplID)
+		if err != nil {
+			return outcome{}, err
+		}
+		switch {
+		case res.AI:
+			return outcome{notice: "Goal interpreted by AI · " + res.Provider + "."}, nil
+		case res.Fallback != "":
+			return outcome{notice: "AI unavailable — " + res.Fallback + ". Used rule-based matching."}, nil
+		}
+		return outcome{notice: "Goal saved."}, nil
+	})(w, r)
+}
+
+func (s *server) addGapPage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		skill, err := s.skillRef(r.FormValue("skill"))
+		if err != nil {
+			return outcome{}, err
+		}
+		lv, err := formInt(r, "level", "target level")
+		if err != nil {
+			return outcome{}, err
+		}
+		return outcome{}, s.svc.AddGap(ctx, id, skill, profile.Level(lv))
+	})(w, r)
+}
+
+func (s *server) removeGapPage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		skill, err := strconv.Atoi(r.PathValue("skill"))
+		if err != nil {
+			return outcome{}, invalid("bad skill id")
+		}
+		return outcome{}, s.svc.RemoveGap(ctx, id, skill)
+	})(w, r)
+}
+
+func (s *server) regeneratePage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		base := 0
+		if v := strings.TrimSpace(r.FormValue("base")); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return outcome{}, invalid("base must be a number")
+			}
+			base = n
+		}
+		res, err := s.svc.Regenerate(ctx, id, base, truthy(r.FormValue("ai")))
+		return outcome{fallback: res.Fallback}, err
+	})(w, r)
+}
+
+func truthy(v string) bool { return v == "1" || v == "true" || v == "on" }
+
+func parseStatus(v string) (path.Status, error) {
+	switch st := path.Status(v); st {
+	case path.Todo, path.Done, path.Skipped:
+		return st, nil
+	}
+	return "", invalid("unknown status %q", v)
+}
+
+func (s *server) stepPage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		st, err := parseStatus(r.FormValue("status"))
+		if err != nil {
+			return outcome{}, err
+		}
+		return outcome{}, s.svc.SetStepStatus(ctx, id, r.PathValue("key"), st)
+	})(w, r)
+}
+
+func (s *server) orderPage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		base, err := formInt(r, "base", "base version")
+		if err != nil {
+			return outcome{}, err
+		}
+		_, err = s.svc.AcceptOrder(ctx, id, base, r.Form["order"])
+		return outcome{notice: "New order accepted."}, err
+	})(w, r)
+}
+
+// aiBadge converts an advisor result's provenance into a badge.
+func aiBadge[T any](res advisor.Result[T]) badge {
+	if res.AI {
+		return badge{Source: "ai", Provider: res.Provider}
+	}
+	return badge{Source: "rules", Fallback: res.Fallback}
+}
+
+func (s *server) debatePage(w http.ResponseWriter, r *http.Request) {
+	id, err := profileID(r)
+	if err == nil {
+		err = parseForm(w, r)
+	}
+	msg := strings.TrimSpace(r.FormValue("message"))
+	if err == nil && msg == "" {
+		err = invalid("write a message first")
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	res, err := s.svc.Debate(r.Context(), id, msg)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	latest, err := s.svc.Store.LatestPath(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	v := debateView{ID: id, Base: latest.Version, Message: msg, Reply: res.Value, Badge: aiBadge(res)}
+	for _, key := range res.Value.Order {
+		if i := slices.IndexFunc(latest.Steps, func(st path.Step) bool { return st.Key == key }); i >= 0 {
+			v.Titles = append(v.Titles, latest.Steps[i].Title)
+		}
+	}
+	s.draw(w, r, http.StatusOK, "debate", v)
+}
+
+func (s *server) coachPage(w http.ResponseWriter, r *http.Request) {
+	id, err := profileID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	key := r.PathValue("key")
+	res, err := s.svc.Coach(r.Context(), id, key)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	v := coachView{Card: res.Value, Badge: aiBadge(res)}
+	if latest, err := s.svc.Store.LatestPath(r.Context(), id); err == nil {
+		for _, st := range latest.Steps {
+			if st.Key == key {
+				v.Step = st
+			}
+		}
+	}
+	s.draw(w, r, http.StatusOK, "coach", v)
+}
+
+func (s *server) agentView(ctx context.Context) (agentView, error) {
+	runs, err := s.svc.Runs(ctx, runLimit)
+	if err != nil {
+		return agentView{}, err
+	}
+	return agentView{base: s.base("Agent log"), Runs: runs, Mode: s.faults.Mode()}, nil
+}
+
+func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
+	v, err := s.agentView(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.draw(w, r, http.StatusOK, "agent", v)
+}
+
+func (s *server) faultPage(w http.ResponseWriter, r *http.Request) {
+	if err := parseForm(w, r); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	mode := agent.FaultMode(r.FormValue("mode"))
+	switch mode {
+	case agent.NoFault, agent.FaultError, agent.FaultTimeout, agent.FaultGarbage:
+		s.faults.Set(mode)
+	default:
+		s.fail(w, r, invalid("Unknown fault mode %q", string(mode)))
+		return
+	}
+	if !isHX(r) {
+		http.Redirect(w, r, "/agent", http.StatusSeeOther)
+		return
+	}
+	v, err := s.agentView(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.draw(w, r, http.StatusOK, "agent_log", v)
+}

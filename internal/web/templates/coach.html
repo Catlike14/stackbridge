@@ -1,0 +1,6 @@
+{{define "coach"}}<div class="coach">
+  <div class="coach-head"><strong>Coach · {{.Step.Title}}</strong> {{template "ai_badge" .Badge}}</div>
+  <p><strong>Exercise.</strong> {{.Card.Exercise}}</p>
+  {{if .Card.Read}}<p><strong>Read.</strong></p><ul>{{range .Card.Read}}<li>{{.}}</li>{{end}}</ul>{{end}}
+  <p><strong>Done when</strong> {{.Card.DoneWhen}}</p>
+</div>{{end}}

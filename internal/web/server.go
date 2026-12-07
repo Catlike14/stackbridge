@@ -1,0 +1,106 @@
+// Package web serves the HTML (html/template + htmx) pages and the JSON API.
+package web
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/Catlike14/stackbridge/internal/agent"
+	"github.com/Catlike14/stackbridge/internal/app"
+)
+
+// maxBody caps request bodies.
+const maxBody = 1 << 20
+
+// server holds the dependencies shared by all handlers.
+type server struct {
+	svc    *app.Service
+	faults *agent.FaultSwitch
+	demo   bool
+	log    *slog.Logger
+	tpl    *renderer
+}
+
+// NewServer returns the HTTP handler serving the pages, the JSON API and the
+// static files. It panics only if the embedded templates are broken.
+func NewServer(svc *app.Service, faults *agent.FaultSwitch, demo bool, log *slog.Logger) http.Handler {
+	tpl, err := newRenderer(svc)
+	if err != nil {
+		panic(fmt.Sprintf("web: parsing templates: %v", err))
+	}
+	s := &server{svc: svc, faults: faults, demo: demo, log: log, tpl: tpl}
+	return logMiddleware(log, recoverMiddleware(log, s.routes()))
+}
+
+func (s *server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.profilesPage)
+	mux.HandleFunc("POST /profiles", s.createProfilePage)
+	mux.HandleFunc("GET /profiles/{id}", s.dashboardPage)
+	mux.HandleFunc("POST /profiles/{id}", s.updateProfilePage)
+	mux.HandleFunc("POST /profiles/{id}/goal", s.goalPage)
+	mux.HandleFunc("POST /profiles/{id}/gaps", s.addGapPage)
+	mux.HandleFunc("POST /profiles/{id}/gaps/{skill}/remove", s.removeGapPage)
+	mux.HandleFunc("POST /profiles/{id}/path", s.regeneratePage)
+	mux.HandleFunc("POST /profiles/{id}/steps/{key}", s.stepPage)
+	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
+	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)
+	mux.HandleFunc("GET /profiles/{id}/steps/{key}/coach", s.coachPage)
+	mux.HandleFunc("GET /agent", s.agentPage)
+	mux.HandleFunc("POST /agent/fault", s.faultPage)
+	mux.Handle("GET /static/", http.FileServerFS(staticFS))
+
+	mux.HandleFunc("GET /api/v1/profiles", s.apiListProfiles)
+	mux.HandleFunc("POST /api/v1/profiles", s.apiCreateProfile)
+	mux.HandleFunc("GET /api/v1/profiles/{id}", s.apiGetProfile)
+	mux.HandleFunc("PUT /api/v1/profiles/{id}", s.apiUpdateProfile)
+	mux.HandleFunc("PUT /api/v1/profiles/{id}/goal", s.apiSetGoal)
+	mux.HandleFunc("GET /api/v1/profiles/{id}/gaps", s.apiGaps)
+	mux.HandleFunc("POST /api/v1/profiles/{id}/gaps", s.apiAddGap)
+	mux.HandleFunc("DELETE /api/v1/profiles/{id}/gaps/{skill}", s.apiRemoveGap)
+	mux.HandleFunc("GET /api/v1/profiles/{id}/path", s.apiPath)
+	mux.HandleFunc("POST /api/v1/profiles/{id}/path", s.apiRegenerate)
+	mux.HandleFunc("PUT /api/v1/profiles/{id}/steps/{key}", s.apiStep)
+	mux.HandleFunc("POST /api/v1/profiles/{id}/debate", s.apiDebate)
+	mux.HandleFunc("GET /api/v1/skills", s.apiSkills)
+	mux.HandleFunc("GET /api/v1/agent/runs", s.apiRuns)
+	return mux
+}
+
+// statusWriter records the response status for the request log.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func logMiddleware(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		log.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status,
+			"duration", time.Since(start).Round(time.Millisecond))
+	})
+}
+
+func recoverMiddleware(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				log.Error("panic in handler", "method", r.Method, "path", r.URL.Path, "panic", fmt.Sprint(v))
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

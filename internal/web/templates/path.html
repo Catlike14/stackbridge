@@ -1,0 +1,52 @@
+{{define "path"}}<section class="card" id="path">
+  <h2>Learning path {{if .HasPath}}<span class="badge muted">v{{.Path.Version}}</span> {{template "ai_badge" .Badge}}{{end}}</h2>
+  {{if .HasPath}}
+  <div class="totals"><span><strong>{{minutes .Remaining}}</strong> remaining</span><span><strong>{{minutes .Planned}}</strong> planned</span><span class="saved">saved {{.Saved}} min</span>{{if not .Path.PlannedFinish.IsZero}}<span>finish ≈ {{.Path.PlannedFinish.Format "2 Jan"}}</span>{{end}}</div>
+  {{with .Diff}}{{if or .Added .Removed .Moved}}<div class="banner">Path v{{$.Path.Version}}: +{{len .Added}} added, −{{len .Removed}} removed, {{len .Moved}} moved. Your progress is kept.</div>{{end}}{{end}}
+  <ol class="steps">
+  {{range .Path.Steps}}
+    <li class="step {{.Status}}{{if and $.HasNext (eq .Key $.Next.Key)}} next{{end}}">
+      <div class="step-main">
+        {{if and $.HasNext (eq .Key $.Next.Key)}}<span class="badge accent">Next up</span>{{end}}
+        <span class="title {{if eq (printf "%s" .Mode) "skip"}}struck{{end}}">{{.Title}}</span>
+        <span class="muted">{{skillName .SkillID}} · {{levelName .Level}}</span>
+        {{if eq (printf "%s" .Mode) "shorten"}}<span class="badge warn">shorten</span>{{else if eq (printf "%s" .Mode) "skip"}}<span class="badge muted">skip</span>{{end}}
+        <span class="mins">{{if eq (printf "%s" .Mode) "skip"}}<s>{{minutes .BaseMinutes}}</s>{{else}}{{minutes .Minutes}}{{end}}</span>
+      </div>
+      {{if .Reason}}<div class="reason">{{.Reason}} — saved {{saved .}} min</div>{{end}}
+      <div class="step-actions">
+        {{if .Resource}}<a href="{{.Resource}}" target="_blank" rel="noopener">Resource ↗</a>{{end}}
+        <a href="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}/coach" hx-get="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}/coach" hx-target="#coach-{{.Key}}" hx-swap="innerHTML" hx-indicator="#ind-coach-{{.Key}}" hx-disabled-elt="this">Coach me</a>
+        <span class="spinner htmx-indicator" id="ind-coach-{{.Key}}"><i></i>Asking the AI…</span>
+        <span class="spacer"></span>
+        {{if eq (printf "%s" .Status) "todo"}}
+        <form class="inline" hx-post="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="done"><button class="btn primary small" type="submit">Done</button></form>
+        <form class="inline" hx-post="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="skipped"><button class="btn ghost small" type="submit">Skip</button></form>
+        {{else}}
+        <form class="inline" hx-post="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="todo"><button class="btn ghost small" type="submit">Undo</button></form>
+        {{end}}
+      </div>
+      <div id="coach-{{.Key}}"></div>
+    </li>
+  {{end}}
+  </ol>
+  {{else}}<p class="muted">No learning path yet. Generate one from your gaps.</p>{{end}}
+  <div class="actions">
+    <form class="inline" hx-post="/profiles/{{.Profile.ID}}/path" method="post" hx-indicator="#ind-regen" hx-disabled-elt="this, find button">
+      <input type="hidden" name="base" value="{{if .HasPath}}{{.Path.Version}}{{else}}0{{end}}"><input type="hidden" name="ai" value="1">
+      <button class="btn primary" type="submit">Regenerate with AI</button></form>
+    <form class="inline" hx-post="/profiles/{{.Profile.ID}}/path" method="post" hx-disabled-elt="this, find button">
+      <input type="hidden" name="base" value="{{if .HasPath}}{{.Path.Version}}{{else}}0{{end}}"><input type="hidden" name="ai" value="0">
+      <button class="btn secondary" type="submit">Regenerate (rules only)</button></form>
+    <span class="spinner htmx-indicator" id="ind-regen"><i></i>Asking the AI…</span>
+  </div>
+  {{if .HasPath}}
+  <form class="debate-form" hx-post="/profiles/{{.Profile.ID}}/debate" method="post" hx-target="#debate-out" hx-swap="innerHTML" hx-indicator="#ind-debate" hx-disabled-elt="this, find button">
+    <label>Disagree with the order? Ask the advisor
+      <input name="message" placeholder="Why is Docker before testing?" required></label>
+    <button class="btn secondary" type="submit">Challenge</button>
+    <span class="spinner htmx-indicator" id="ind-debate"><i></i>Asking the AI…</span>
+  </form>
+  <div id="debate-out"></div>
+  {{end}}
+</section>{{end}}

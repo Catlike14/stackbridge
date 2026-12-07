@@ -1,0 +1,15 @@
+{{define "gaps"}}<section class="card" id="gaps">
+  <h2>Gap analysis</h2>
+  {{if .Gaps}}
+  <table class="zebra"><thead><tr><th>Skill</th><th>Level</th><th>Source</th><th></th></tr></thead><tbody>
+  {{range .Gaps}}<tr><td><strong>{{.Name}}</strong></td><td>{{levelName .Current}} → {{levelName .Target}}</td><td><span class="badge {{if eq (printf "%s" .Source) "user"}}accent{{else}}muted{{end}}">{{.Source}}</span></td>
+    <td class="right"><form class="inline" hx-post="/profiles/{{$.Profile.ID}}/gaps/{{.SkillID}}/remove" method="post"><button class="btn ghost small" type="submit">Remove</button></form></td></tr>{{end}}
+  </tbody></table>
+  {{else if .Profile.Goal.Text}}<p class="empty">Nothing to learn for this goal 🎉</p>
+  {{else}}<p class="muted">Set a goal to see your gaps.</p>{{end}}
+  <form class="inline add" hx-post="/profiles/{{.Profile.ID}}/gaps" method="post">
+    <input name="skill" list="skills" placeholder="Add a skill to learn" required>
+    <select name="level">{{range .Levels}}<option value="{{printf "%d" .}}" {{if eq (printf "%d" .) "3"}}selected{{end}}>{{levelName .}}</option>{{end}}</select>
+    <button class="btn secondary" type="submit">Add gap</button>
+  </form>
+</section>{{end}}

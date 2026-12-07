@@ -1,0 +1,25 @@
+{{define "content"}}
+<h1>Profiles</h1>
+<section class="card">
+  <h2>Your profiles</h2>
+  {{if .Profiles}}
+  <table class="zebra"><thead><tr><th>Name</th><th>Experience</th><th>Goal</th><th></th></tr></thead><tbody>
+  {{range .Profiles}}<tr><td><strong>{{.Name}}</strong></td><td>{{.YearsExperience}} years</td><td>{{if .Goal.Text}}{{.Goal.Text}}{{else}}<span class="muted">not set</span>{{end}}</td><td class="right"><a class="btn secondary" href="/profiles/{{.ID}}">Open</a></td></tr>{{end}}
+  </tbody></table>
+  {{else}}<p class="muted">No profile yet. Create one below.</p>{{end}}
+</section>
+<section class="card">
+  <h2>New profile</h2>
+  <form method="post" action="/profiles" class="grid">
+    <label>Name<input name="name" required></label>
+    <label>Years of experience<input name="years" type="number" min="0" value="3"></label>
+    <label>Home stack<input name="home" list="skills" placeholder="e.g. PHP"></label>
+    <label>Minutes per day<input name="daily" type="number" min="5" value="60"></label>
+    <div class="full"><h3>Skills</h3>
+      {{range $i := 3}}<div class="row"><input name="skill" list="skills" placeholder="Skill"><select name="level">{{range $.Levels}}<option value="{{printf "%d" .}}">{{levelName .}}</option>{{end}}</select></div>{{end}}
+    </div>
+    <div class="full"><button class="btn primary" type="submit">Create profile</button></div>
+  </form>
+  <datalist id="skills">{{range .Skills}}<option value="{{.Name}}">{{end}}</datalist>
+</section>
+{{end}}

@@ -1,0 +1,42 @@
+{{define "dash"}}{{if .OOB}}<div id="notice" hx-swap-oob="true">{{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}</div>{{end}}
+<div id="dash" hx-target="#dash" hx-swap="outerHTML">
+<datalist id="skills">{{range .Skills}}<option value="{{.Name}}">{{end}}</datalist>
+<section class="card" id="profile">
+  <h2>Skill profile</h2>
+  <form hx-post="/profiles/{{.Profile.ID}}" method="post" class="grid">
+    <label>Name<input name="name" value="{{.Profile.Name}}" required></label>
+    <label>Years of experience<input name="years" type="number" min="0" value="{{.Profile.YearsExperience}}"></label>
+    <label>Home stack<input name="home" list="skills" value="{{if .Profile.HomeSkillID}}{{skillName .Profile.HomeSkillID}}{{end}}"></label>
+    <label>Minutes per day<input name="daily" type="number" min="5" value="{{.Profile.DailyMinutes}}"></label>
+    <div class="full"><h3>Skills</h3>
+      {{range .Profile.Skills}}{{$cur := .Level}}<div class="row"><input name="skill" list="skills" value="{{skillName .SkillID}}"><select name="level"><option value="0">Remove</option>{{range $.Levels}}<option value="{{printf "%d" .}}" {{if eq . $cur}}selected{{end}}>{{levelName .}}</option>{{end}}</select></div>{{end}}
+      <div class="row new"><input name="skill" list="skills" placeholder="Add a skill…"><select name="level">{{range .Levels}}<option value="{{printf "%d" .}}" {{if eq (printf "%d" .) "3"}}selected{{end}}>{{levelName .}}</option>{{end}}</select></div>
+    </div>
+    <div class="full"><button class="btn primary" type="submit">Save profile</button></div>
+  </form>
+</section>
+
+<section class="card" id="goal">
+  <h2>Goal</h2>
+  {{if .Profile.Goal.Text}}<p class="current-goal"><span class="badge accent">{{.Profile.Goal.Kind}}</span> <strong>{{.Profile.Goal.Text}}</strong></p>{{else}}<p class="muted">No goal yet.</p>{{end}}
+  {{if .Requirements}}<p class="reqs">Requires: {{range .Requirements}}<span class="badge muted">{{skillName .SkillID}} · {{levelName .Level}}</span> {{end}}</p>{{end}}
+  <div class="two">
+    <form hx-post="/profiles/{{.Profile.ID}}/goal" method="post">
+      <label>Pick a template
+        <select name="template">{{range .Goals}}<option value="{{.ID}}">{{.Title}}</option>{{end}}</select></label>
+      <button class="btn secondary" type="submit">Use template</button>
+    </form>
+    <form hx-post="/profiles/{{.Profile.ID}}/goal" method="post" hx-indicator="#ind-goal" hx-disabled-elt="this, find button">
+      <label>Or describe it
+        <input name="text" placeholder="e.g. Become a Rust backend engineer" required></label>
+      <select name="kind"><option value="role">role</option><option value="project">project</option><option value="stack">stack</option></select>
+      <button class="btn primary" type="submit">Ask AI to interpret</button>
+      <span class="spinner htmx-indicator" id="ind-goal"><i></i>Asking the AI…</span>
+    </form>
+  </div>
+</section>
+
+{{template "gaps" .}}
+{{template "path" .}}
+<p class="muted">Every AI call is logged. <a href="/agent">Open the Agent log</a></p>
+</div>{{end}}
