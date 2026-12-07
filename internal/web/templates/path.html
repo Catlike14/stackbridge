@@ -3,12 +3,13 @@
         {{if .IsNext}}<span class="badge accent">Next up</span>{{end}}
         <span class="title {{if eq (printf "%s" .Mode) "skip"}}struck{{end}}">{{.Title}}</span>
         <span class="muted">{{skillName .SkillID}} · {{levelName .Level}}</span>
+        {{if isGenerated .Key}}<span class="badge accent">✨ AI topic</span>{{end}}
         {{if eq (printf "%s" .Mode) "shorten"}}<span class="badge warn">shorten</span>{{else if eq (printf "%s" .Mode) "skip"}}<span class="badge muted">skip</span>{{end}}
         <span class="mins">{{if eq (printf "%s" .Mode) "skip"}}<s>{{minutes .BaseMinutes}}</s>{{else}}{{minutes .Minutes}}{{end}}</span>
       </div>
       {{if .Reason}}<div class="reason">{{.Reason}}{{if gt (saved .Step) 0}} — saved {{saved .Step}} min{{end}}</div>{{end}}
       <div class="step-actions">
-        {{if .Resource}}<a href="{{.Resource}}" target="_blank" rel="noopener">Resource ↗</a>{{end}}
+        {{if isGenerated .Key}}{{if httpsLink .Resource}}<a href="{{.Resource}}" target="_blank" rel="noopener noreferrer nofollow">Suggested resource ↗</a>{{end}}{{else if .Resource}}<a href="{{.Resource}}" target="_blank" rel="noopener">Resource ↗</a>{{end}}
         <a href="/profiles/{{.PID}}/steps/{{pathEscape .Key}}/coach" hx-get="/profiles/{{.PID}}/steps/{{pathEscape .Key}}/coach" hx-target="#coach-{{.Key}}" hx-swap="innerHTML" hx-indicator="#ind-coach-{{.Key}}" hx-disabled-elt="this">Coach me</a>
         <span class="spinner htmx-indicator" id="ind-coach-{{.Key}}"><i></i>Asking the AI…</span>
         <span class="spacer"></span>

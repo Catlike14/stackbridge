@@ -704,3 +704,62 @@ func TestUpdateProfileAPIIgnoresGoal(t *testing.T) {
 		t.Errorf("goal changed: %+v -> %+v", before.Goal, after.Goal)
 	}
 }
+
+func TestGeneratedTopicBadgeAndResource(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+	id := f.seed(t)
+	// Stored topics bypass the advisor validation here on purpose: the
+	// template must still refuse unsafe links.
+	topics := []catalog.Topic{
+		{Key: "gen-19-1", SkillID: 19, Title: "Redis data types", Level: 1, Minutes: 30, Resource: "https://redis.io/docs/"},
+		{Key: "gen-19-2", SkillID: 19, Title: "Evil <b>topic</b>", Level: 2, Minutes: 30, Resource: "javascript:alert(1)"},
+		{Key: "gen-19-3", SkillID: 19, Title: "Plain http topic", Level: 3, Minutes: 30, Resource: "http://example.com/x"},
+	}
+	if err := f.svc.Store.SaveGeneratedTopics(ctx, 19, "fake", topics); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.AddGap(ctx, id, 19, profile.Advanced); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := f.svc.Dashboard(ctx, id)
+	if _, err := f.svc.Regenerate(ctx, id, d.Path.Version, false); err != nil {
+		t.Fatal(err)
+	}
+	body := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	if strings.Count(body, "✨ AI topic") != 3 {
+		t.Errorf("badge count = %d", strings.Count(body, "✨ AI topic"))
+	}
+	if !strings.Contains(body, `href="https://redis.io/docs/"`) || !strings.Contains(body, `rel="noopener noreferrer nofollow"`) || !strings.Contains(body, "Suggested resource ↗") {
+		t.Error("https resource link missing")
+	}
+	for _, bad := range []string{"javascript:", "http://example.com", "<b>topic</b>"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("body contains %q", bad)
+		}
+	}
+	if strings.Contains(body, " style=") || strings.Contains(body, "hx-on") {
+		t.Error("inline style or hx-on in the page")
+	}
+}
+
+func TestJSONDeleteSkillTopics(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+	topics := []catalog.Topic{{Key: "gen-19-1", SkillID: 19, Title: "Redis data types", Level: 1, Minutes: 30}}
+	if err := f.svc.Store.SaveGeneratedTopics(ctx, 19, "fake", topics); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.do("DELETE", "/api/v1/skills/19/topics", "", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
+	}
+	if got, _ := f.svc.Store.GeneratedTopics(ctx, 19); len(got) != 0 {
+		t.Errorf("topics remain: %v", got)
+	}
+	if rec := f.do("DELETE", "/api/v1/skills/abc/topics", "", nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("bad id = %d", rec.Code)
+	}
+	if rec := f.do("DELETE", "/api/v1/skills/999999/topics", "", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown skill = %d", rec.Code)
+	}
+}

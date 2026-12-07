@@ -95,15 +95,21 @@ func GenericKey(skillID int, level profile.Level) string {
 	return fmt.Sprintf("skill-%d-l%d", skillID, int(level))
 }
 
+// TopicSource supplies the curriculum topics of a skill in order.
+// *catalog.Catalog implements it.
+type TopicSource interface {
+	Topics(skillID int) []catalog.Topic
+}
+
 // Build turns gaps into ordered steps. Each gap contributes the curriculum
 // topics above its current level up to its target, plus one generic step for
 // every level in between that no topic reaches. Steps are ordered topologically
 // by prerequisite; among ready steps the earliest (gap, curriculum) position wins.
-func Build(gaps []gap.Gap, cat *catalog.Catalog) []Step {
+func Build(gaps []gap.Gap, src TopicSource) []Step {
 	var cands []Step // already in (gap index, curriculum index) order
 	for _, g := range gaps {
 		start := len(cands)
-		for _, t := range cat.Topics(g.SkillID) {
+		for _, t := range src.Topics(g.SkillID) {
 			if g.Current < t.Level && t.Level <= g.Target {
 				cands = append(cands, Step{
 					Key: t.Key, SkillID: t.SkillID, Title: t.Title, Level: t.Level,

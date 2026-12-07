@@ -430,6 +430,20 @@ func (s *server) apiRemoveGap(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// apiDeleteTopics forgets the AI-written topics of a skill.
+func (s *server) apiDeleteTopics(w http.ResponseWriter, r *http.Request) {
+	skill, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		s.apiFail(w, r, invalid("bad skill id"))
+		return
+	}
+	if err := s.svc.DeleteGeneratedTopics(r.Context(), skill); err != nil {
+		s.apiFail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *server) apiPath(w http.ResponseWriter, r *http.Request) {
 	id, err := profileID(r)
 	var d app.Dashboard

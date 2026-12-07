@@ -108,6 +108,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/v1/profiles/{id}/steps/{key}", s.apiStep)
 	mux.HandleFunc("POST /api/v1/profiles/{id}/debate", s.apiDebate)
 	mux.HandleFunc("GET /api/v1/skills", s.apiSkills)
+	mux.HandleFunc("DELETE /api/v1/skills/{id}/topics", s.apiDeleteTopics)
 	mux.HandleFunc("GET /api/v1/agent/runs", s.apiRuns)
 	return mux
 }
