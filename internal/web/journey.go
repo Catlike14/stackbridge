@@ -60,7 +60,7 @@ var milestoneInfo = map[string][2]string{
 	"streak-3":    {"🔥", "Study 3 days in a row"},
 	"streak-7":    {"⚡", "Study 7 days in a row"},
 	"first-stage": {"🗺", "Finish every step of one skill"},
-	"halfway":     {"⛰", "Study half of your path's minutes"},
+	"halfway":     {"⛰️", "Study half of your path's minutes"},
 	"finish":      {"🏁", "Clear every stage"},
 }
 
@@ -84,6 +84,8 @@ type milestoneView struct {
 
 type eventView struct {
 	Icon, Text, Time string
+	// Sub is a muted suffix (the skill of a done step).
+	Sub string
 }
 
 type dayView struct {
@@ -186,7 +188,7 @@ func (s *server) historyDays(events []journey.Event, today time.Time) []dayView 
 			case "stage":
 				ev.Text = "Stage cleared: " + name
 			case "done":
-				ev.Text = name + " · " + strings.ToLower(e.Text[:1]) + e.Text[1:]
+				ev.Sub = name
 			}
 		}
 		if e.Kind == "version" {

@@ -42,7 +42,7 @@
   <h2>History</h2>
   {{if .Days}}{{range .Days}}<h3 class="day">{{.Label}}</h3>
   <ul class="history">{{range .Events}}
-    <li><span class="h-icon" aria-hidden="true">{{.Icon}}</span><span class="h-text">{{.Text}}</span><span class="h-time muted">{{.Time}}</span></li>{{end}}
+    <li><span class="h-icon" aria-hidden="true">{{.Icon}}</span><span class="h-text">{{.Text}}{{if .Sub}} <span class="muted">· {{.Sub}}</span>{{end}}</span><span class="h-time muted">{{.Time}}</span></li>{{end}}
   </ul>{{end}}
   {{else}}<p class="muted">Nothing yet.</p>{{end}}
 </section>

@@ -804,3 +804,11 @@ func TestCredentialsFallbackBadge(t *testing.T) {
 		t.Errorf("badge still says AI unavailable:\n%.800s", b)
 	}
 }
+
+func TestHeaderClassDoesNotCollideWithProgressBar(t *testing.T) {
+	f := newFixture(t, true)
+	b := f.do("GET", "/", "", nil).Body.String()
+	if !strings.Contains(b, `class="wrap topbar-in"`) || strings.Contains(b, `class="wrap bar"`) {
+		t.Errorf("header container must not use the .bar progress class:\n%.600s", b)
+	}
+}

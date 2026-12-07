@@ -46,9 +46,12 @@ type Milestone struct {
 // Event is one line of the journey history. Text is plain English with no
 // skill names; callers format names from SkillID.
 type Event struct {
-	At      time.Time
-	Kind    string // version, done, stage or milestone
-	Text    string
+	At   time.Time
+	Kind string // version, done, stage or milestone
+	Text string
+	// Title is the step title of a done event ("Step done" when the step is
+	// no longer in the path).
+	Title   string
 	Version int
 	SkillID int
 }
@@ -309,16 +312,22 @@ func history(latest path.Path, versions []path.Path, log []path.StudyEntry, stag
 		ev = append(ev, Event{At: v.CreatedAt, Kind: "version", Version: v.Version, Text: text})
 	}
 	skill := map[string]int{}
+	title := map[string]string{}
 	for _, s := range latest.Steps {
 		skill[s.Key] = s.SkillID
+		title[s.Key] = s.Title
 	}
 	for _, e := range log {
 		if e.Kind == path.StudyDone {
-			text := "Step done"
-			if e.Minutes > 0 {
-				text = fmt.Sprintf("Step done · %d min", e.Minutes)
+			t := title[e.Key]
+			if t == "" {
+				t = "Step done"
 			}
-			ev = append(ev, Event{At: e.At, Kind: "done", Text: text, SkillID: skill[e.Key]})
+			text := t
+			if e.Minutes > 0 {
+				text = fmt.Sprintf("%s · %d min", t, e.Minutes)
+			}
+			ev = append(ev, Event{At: e.At, Kind: "done", Text: text, Title: t, SkillID: skill[e.Key]})
 		}
 	}
 	for _, st := range stages {

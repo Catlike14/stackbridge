@@ -6,7 +6,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 h1{font-size:26px;margin:24px 0 16px}h2{font-size:18px;margin:0 0 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}h3{font-size:14px;margin:6px 0 8px;color:var(--muted)}
 .wrap{max-width:1100px;margin:0 auto;padding:0 20px}
 .topbar{background:#fff;border-bottom:1px solid var(--line)}
-.bar{display:flex;align-items:center;justify-content:space-between;height:56px}
+.topbar-in{display:flex;align-items:center;justify-content:space-between;height:56px}
 .brand{font-weight:800;font-size:20px;color:var(--text)}.brand span{color:var(--accent)}.brand:hover{text-decoration:none}
 nav a{margin-left:20px;color:var(--muted);font-weight:500}
 .demo-banner{background:var(--warn-bg);color:var(--warn);text-align:center;padding:6px;font-size:13px;font-weight:500}
@@ -68,7 +68,7 @@ details.closed{margin-bottom:12px}details.closed summary{cursor:pointer;color:va
 .htmx-request .htmx-indicator,.htmx-request.htmx-indicator{opacity:1}
 .login{max-width:360px;margin:60px auto}.login form{display:flex;flex-direction:column;gap:14px}
 .login-error{background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:8px 12px;font-weight:500}
-.bar nav form.inline{display:inline;margin-left:8px}
+.topbar-in nav form.inline{display:inline;margin-left:8px}
 .calendar-links{margin-top:12px;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
 .calendar-links details{flex:1 1 320px}.calendar-links summary{cursor:pointer}
 .calendar-links .feed-url{width:100%;font-family:ui-monospace,monospace;font-size:.85em}

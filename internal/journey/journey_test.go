@@ -355,3 +355,20 @@ func TestStreakEuropeRomeDST(t *testing.T) {
 		})
 	}
 }
+
+func TestDoneEventTitle(t *testing.T) {
+	s := step("a", 1, 2, 30, path.Todo)
+	s.Title = "Goroutines and channels"
+	p := path.Path{Steps: []path.Step{s}}
+	log := []path.StudyEntry{entry(path.StudyDone, 15, at(2, 9, 0)), {Key: "gone", Kind: path.StudyDone, At: at(3, 9, 0)}}
+	j := Build(p, nil, log, at(5, 8, 0))
+	got := map[string]string{}
+	for _, e := range j.History {
+		if e.Kind == "done" {
+			got[e.Title] = e.Text
+		}
+	}
+	if got["Goroutines and channels"] != "Goroutines and channels · 15 min" || got["Step done"] != "Step done" || len(got) != 2 {
+		t.Errorf("done events = %v", got)
+	}
+}
