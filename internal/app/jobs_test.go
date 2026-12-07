@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -238,4 +239,37 @@ func TestFinishedJobsArePurged(t *testing.T) {
 	if _, ok := s.Job(id, j.ID); ok {
 		t.Error("job kept after 11 minutes")
 	}
+}
+
+func TestStartRegenerateGlobalBound(t *testing.T) {
+	s, gate, id := jobFixture(t)
+	ctx := context.Background()
+	// Fill the registry with running jobs of other profiles.
+	s.jobs.mu.Lock()
+	s.jobs.jobs = map[string]*Job{}
+	s.jobs.running = map[int64]string{}
+	s.jobs.cancels = map[string]context.CancelFunc{}
+	for i := range maxRunningJobs {
+		jid := fmt.Sprintf("fake%d", i)
+		s.jobs.jobs[jid] = &Job{ID: jid, ProfileID: int64(1000 + i), State: JobRunning}
+		s.jobs.running[int64(1000+i)] = jid
+	}
+	s.jobs.mu.Unlock()
+	if _, err := s.StartRegenerate(ctx, id, 1); !errors.Is(err, ErrBusy) {
+		t.Fatalf("start with %d running jobs: %v, want ErrBusy", maxRunningJobs, err)
+	}
+	// A profile that already has a running job gets it back, even when full.
+	if j, err := s.StartRegenerate(ctx, 1000, 1); err != nil || j.ID != "fake0" {
+		t.Errorf("restart of a running profile = %+v, %v", j, err)
+	}
+	s.jobs.mu.Lock()
+	delete(s.jobs.running, 1003)
+	s.jobs.mu.Unlock()
+	j, err := s.StartRegenerate(ctx, id, 1)
+	if err != nil {
+		t.Fatalf("start with a free slot: %v", err)
+	}
+	waitStarted(t, gate)
+	close(gate.release)
+	waitJob(t, s, id, j.ID)
 }

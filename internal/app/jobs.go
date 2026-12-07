@@ -30,7 +30,12 @@ const (
 	jobMargin = 30 * time.Second
 	// defaultAIDeadline is used when Service.AIDeadline is unset.
 	defaultAIDeadline = 60 * time.Second
+	// maxRunningJobs bounds the jobs running at once across all profiles.
+	maxRunningJobs = 4
 )
+
+// ErrBusy is returned when too many AI jobs are already running.
+var ErrBusy = errors.New("app: another AI job is running, try again shortly")
 
 // ErrShuttingDown is returned when a job is started after Shutdown.
 var ErrShuttingDown = errors.New("app: service is shutting down")
@@ -89,6 +94,9 @@ func (s *Service) StartRegenerate(ctx context.Context, id int64, base int) (Job,
 	r.purge(s.Clock())
 	if jid, ok := r.running[id]; ok {
 		return *r.jobs[jid], nil
+	}
+	if len(r.running) >= maxRunningJobs {
+		return Job{}, ErrBusy
 	}
 	jid, err := newJobID()
 	if err != nil {
