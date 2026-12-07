@@ -195,7 +195,7 @@ func (s *Store) SetRequirements(ctx context.Context, profileID int64, rs []catal
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO requirements (profile_id, position, skill_id, level) VALUES (?, ?, ?, ?)`,
 			profileID, i, r.SkillID, int(r.Level)); err != nil {
-			return fmt.Errorf("inserting requirement: %w", err)
+			return fmt.Errorf("inserting requirement: %w", writeErr(err))
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -243,14 +243,14 @@ func (s *Store) SetOverrides(ctx context.Context, profileID int64, ov gap.Overri
 			`INSERT INTO gap_overrides (profile_id, kind, skill_id, level) VALUES (?, 'add', ?, ?)
 			 ON CONFLICT(profile_id, kind, skill_id) DO UPDATE SET level = excluded.level`,
 			profileID, r.SkillID, int(r.Level)); err != nil {
-			return fmt.Errorf("inserting override: %w", err)
+			return fmt.Errorf("inserting override: %w", writeErr(err))
 		}
 	}
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(ov.Remove))) {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO gap_overrides (profile_id, kind, skill_id, level) VALUES (?, 'remove', ?, 0)`,
 			profileID, id); err != nil {
-			return fmt.Errorf("inserting override: %w", err)
+			return fmt.Errorf("inserting override: %w", writeErr(err))
 		}
 	}
 	if err := tx.Commit(); err != nil {

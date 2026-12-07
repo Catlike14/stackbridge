@@ -25,7 +25,7 @@ func (s *Store) RecordRun(ctx context.Context, r agent.Run) error {
 func (s *Store) Runs(ctx context.Context, limit int) ([]agent.Run, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, feature, provider, outcome, error_class, detail, latency_ms, at
-		 FROM agent_runs ORDER BY at DESC, id DESC LIMIT ?`, limit)
+		 FROM agent_runs ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing runs: %w", err)
 	}

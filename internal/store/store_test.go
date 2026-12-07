@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -221,5 +222,65 @@ func TestSettings(t *testing.T) {
 	}
 	if v, _ := s.Setting(ctx, "k"); v != "two" {
 		t.Errorf("Setting = %q", v)
+	}
+}
+
+func TestSavePathConcurrent(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	const n = 8
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pp := path.Path{ProfileID: p.ID, Source: "rules", Provider: "none", Steps: steps("a")}
+			errs[i] = s.SavePath(ctx, &pp, 0)
+		}()
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, ErrStale):
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Errorf("%d saves succeeded, want 1", ok)
+	}
+}
+
+func TestUnknownProfileWrites(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if err := s.SetRequirements(ctx, 99, []catalog.Requirement{{SkillID: 1, Level: 1}}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetRequirements err = %v", err)
+	}
+	if err := s.SetCompletion(ctx, 99, path.Completion{Key: "k", Status: path.Done, At: time.Now()}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetCompletion err = %v", err)
+	}
+	pp := path.Path{ProfileID: 99}
+	if err := s.SavePath(ctx, &pp, 0); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SavePath err = %v", err)
+	}
+}
+
+func TestRunsOrderIgnoresTrailingZeros(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	base := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, at := range []time.Time{base.Add(500 * time.Millisecond), base.Add(time.Second)} {
+		if err := s.RecordRun(ctx, agent.Run{Feature: string(rune('a' + i)), At: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs, _ := s.Runs(ctx, 10)
+	if len(runs) != 2 || runs[0].Feature != "b" || !runs[1].At.Equal(base.Add(500*time.Millisecond)) {
+		t.Errorf("runs = %+v", runs)
 	}
 }

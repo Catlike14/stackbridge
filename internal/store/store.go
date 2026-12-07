@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"time"
 
-	_ "modernc.org/sqlite" // database/sql driver "sqlite"
+	"modernc.org/sqlite" // registers database/sql driver "sqlite"
 
 	"github.com/Catlike14/stackbridge/internal/agent"
 )
@@ -32,12 +32,15 @@ type Store struct {
 	db *sql.DB
 }
 
-// Open opens (creating if needed) the database file at path and applies the schema.
+// Open opens (creating if needed) the database file at path and applies the
+// schema. The special path ":memory:" is unsupported: every pooled connection
+// would get its own private database.
 func Open(ctx context.Context, path string) (*Store, error) {
 	q := url.Values{}
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_txlock", "immediate")
 	dsn := (&url.URL{Scheme: "file", Opaque: escapePath(path), RawQuery: q.Encode()}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -57,7 +60,33 @@ func escapePath(p string) string {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-func fmtTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+// timeLayout is a fixed-width UTC layout, so stored times sort as text.
+const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+func fmtTime(t time.Time) string { return t.UTC().Format(timeLayout) }
+
+// SQLite extended result codes.
+const (
+	codeConstraintForeignKey = 787
+	codeConstraintUnique     = 2067
+)
+
+// sqliteCode returns the extended SQLite result code of err, or 0.
+func sqliteCode(err error) int {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		return se.Code()
+	}
+	return 0
+}
+
+// writeErr maps a foreign key failure on a profile reference to ErrNotFound.
+func writeErr(err error) error {
+	if sqliteCode(err) == codeConstraintForeignKey {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return err
+}
 
 func parseTime(s string) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339Nano, s)

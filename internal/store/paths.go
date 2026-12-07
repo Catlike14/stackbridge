@@ -39,7 +39,10 @@ func (s *Store) SavePath(ctx context.Context, p *path.Path, baseVersion int) err
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		p.ProfileID, baseVersion+1, p.Source, p.Provider, finish, fmtTime(now))
 	if err != nil {
-		return fmt.Errorf("inserting path: %w", err)
+		if sqliteCode(err) == codeConstraintUnique {
+			return ErrStale
+		}
+		return fmt.Errorf("inserting path: %w", writeErr(err))
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
@@ -153,7 +156,7 @@ func (s *Store) SetCompletion(ctx context.Context, profileID int64, c path.Compl
 			profileID, c.Key, string(c.Status), fmtTime(c.At))
 	}
 	if err != nil {
-		return fmt.Errorf("setting completion %q: %w", c.Key, err)
+		return fmt.Errorf("setting completion %q: %w", c.Key, writeErr(err))
 	}
 	return nil
 }
