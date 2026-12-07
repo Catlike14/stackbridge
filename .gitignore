@@ -1,0 +1,16 @@
+# build output
+/bin/
+/stackbridge
+
+# local data
+*.db
+*.db-shm
+*.db-wal
+
+# local notes and editor files
+*.swp
+.env
+.env.*
+
+# Claude Code local settings
+.claude/settings.local.json
