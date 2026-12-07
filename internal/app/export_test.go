@@ -222,9 +222,7 @@ func TestImportKeepsOutOfPathPrerequisites(t *testing.T) {
 		t.Skip("first step is not a curriculum topic")
 	}
 	e.Path.Steps[0].Requires = append([]string(nil), top.Requires...)
-	for _, k := range []string{"skill-5-l2", "gen-5-1"} {
-		e.Path.Steps[0].Requires = append(e.Path.Steps[0].Requires, k)
-	}
+	e.Path.Steps[0].Requires = append(e.Path.Steps[0].Requires, "skill-5-l2", "gen-5-1")
 	if _, err := s.Import(ctx, e); err != nil {
 		t.Fatalf("catalog and generated keys: %v", err)
 	}
