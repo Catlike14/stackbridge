@@ -414,6 +414,12 @@ func TestClientKeyIPv6Prefix(t *testing.T) {
 	if key("[2001:db8:1:2::1]:5") == key("[2001:db8:1:3::1]:5") {
 		t.Error("different /64 keyed the same")
 	}
+	if key("[fe80::1%eth0]:5") != key("[fe80::1]:5") || key("[fe80::1%eth0]:5") != "fe80::/64" {
+		t.Errorf("zone not dropped: %q", key("[fe80::1%eth0]:5"))
+	}
+	if key("[::ffff:10.0.0.1]:5") != "10.0.0.1" {
+		t.Errorf("mapped v4 key %q", key("[::ffff:10.0.0.1]:5"))
+	}
 	if key("10.0.0.1:5") != "10.0.0.1" {
 		t.Errorf("v4 key %q", key("10.0.0.1:5"))
 	}
@@ -423,7 +429,7 @@ func TestLimiterBounded(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	no := func() bool { return false }
 	a := &Auth{Password: "x", Secret: make([]byte, 32), Now: func() time.Time { return now }}
-	for i := range maxTrackedClients + 1 {
+	for i := range maxTrackedClients {
 		if _, limited := a.attempt("c"+strconv.Itoa(i), no); limited {
 			t.Fatalf("refused at %d", i)
 		}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,8 @@ type Auth struct {
 
 	mu    sync.Mutex
 	fails map[string][]time.Time
+	// lastSweep is when a full table was last swept of expired entries.
+	lastSweep time.Time
 }
 
 // NewAuth returns an Auth for password. It loads the session secret from
@@ -144,11 +147,17 @@ func (a *Auth) attempt(key string, check func() bool) (ok, limited bool) {
 	if a.fails == nil {
 		a.fails = map[string][]time.Time{}
 	}
-	if len(a.fails) > maxTrackedClients {
-		for k := range a.fails {
-			a.recent(k)
+	if len(a.fails) >= maxTrackedClients {
+		if now := a.now(); now.Sub(a.lastSweep) > loginFailWindow/4 {
+			a.lastSweep = now
+			cutoff := now.Add(-loginFailWindow)
+			for k, ts := range a.fails {
+				if !ts[len(ts)-1].After(cutoff) { // attempts are chronological
+					delete(a.fails, k)
+				}
+			}
 		}
-		if _, known := a.fails[key]; len(a.fails) > maxTrackedClients && !known {
+		if _, known := a.fails[key]; len(a.fails) >= maxTrackedClients && !known {
 			return false, true
 		}
 	}
@@ -189,11 +198,16 @@ func clientKey(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	ip := net.ParseIP(host)
-	if ip == nil || ip.To4() != nil {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
 		return host
 	}
-	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	addr = addr.WithZone("").Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	prefix, _ := addr.Prefix(64)
+	return prefix.String()
 }
 
 // authStatus is the outcome of checking a request's credentials.
