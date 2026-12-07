@@ -333,6 +333,10 @@ func (s *Service) Import(ctx context.Context, e Export) (int64, error) {
 		if l.Minutes < 0 || l.Minutes > maxStepMinutes {
 			return 0, invalid("study log entry %q has minutes outside 0..%d", l.Key, maxStepMinutes)
 		}
+		// A missing or future time would fake streak days on the journey page.
+		if l.At.IsZero() || l.At.After(s.now(ctx).Add(24*time.Hour)) {
+			return 0, invalid("study log entry %q needs a time that is not in the future", l.Key)
+		}
 		studyLog = append(studyLog, path.StudyEntry{Key: l.Key, Kind: l.Kind, Minutes: l.Minutes, At: l.At})
 	}
 	var np *path.Path

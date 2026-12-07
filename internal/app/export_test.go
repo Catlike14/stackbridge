@@ -235,6 +235,12 @@ func TestImportRejects(t *testing.T) {
 		{"negative study minutes", func(e *Export) {
 			e.StudyLog = []ExportStudyEntry{{Key: "k", Kind: path.StudyPart, Minutes: -5}}
 		}},
+		{"study entry without time", func(e *Export) {
+			e.StudyLog = []ExportStudyEntry{{Key: "k", Kind: path.StudyPart, Minutes: 5}}
+		}},
+		{"study entry in the future", func(e *Export) {
+			e.StudyLog = []ExportStudyEntry{{Key: "k", Kind: path.StudyPart, Minutes: 5, At: time.Now().AddDate(1, 0, 0)}}
+		}},
 		{"negative progress minutes", func(e *Export) {
 			e.Progress = []ExportProgress{{Key: "k", Minutes: -5, Parts: 1}}
 		}},
