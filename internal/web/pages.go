@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Catlike14/stackbridge/internal/advisor"
 	"github.com/Catlike14/stackbridge/internal/agent"
@@ -49,6 +50,8 @@ type dashView struct {
 	Levels []profile.Level
 	// Notice is a one-off message shown on top of the dashboard.
 	Notice string
+	// NoticeKind is the CSS class of the notice ("ok" when empty).
+	NoticeKind string
 	// OOB makes the partial also refresh the #notice element out of band.
 	OOB bool
 	// Fallback is why the last AI call was replaced by rules, if it was.
@@ -168,7 +171,7 @@ func invalid(format string, a ...any) error {
 }
 
 // outcome is what a mutation tells the dashboard to show.
-type outcome struct{ notice, fallback string }
+type outcome struct{ notice, fallback, kind string }
 
 // mutate wraps a form action on one profile: parse, act, then answer with the
 // refreshed dashboard (htmx) or a redirect.
@@ -194,14 +197,19 @@ func (s *server) mutate(act func(ctx context.Context, id int64, r *http.Request)
 			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
 		}
-		v, err := s.dashView(r, id)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		v.Notice, v.Fallback, v.OOB = out.notice, out.fallback, true
-		s.draw(w, r, http.StatusOK, "dash", v)
+		s.drawDash(w, r, id, out)
 	}
+}
+
+// drawDash answers with the refreshed dashboard and the outcome's notice.
+func (s *server) drawDash(w http.ResponseWriter, r *http.Request, id int64, out outcome) {
+	v, err := s.dashView(r, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	v.Notice, v.NoticeKind, v.Fallback, v.OOB = out.notice, out.kind, out.fallback, true
+	s.draw(w, r, http.StatusOK, "dash", v)
 }
 
 func (s *server) dashView(r *http.Request, id int64) (dashView, error) {
@@ -422,21 +430,113 @@ func (s *server) removeGapPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) regeneratePage(w http.ResponseWriter, r *http.Request) {
+	if isHX(r) && truthy(r.FormValue("ai")) {
+		s.startRegenerate(w, r)
+		return
+	}
 	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
-		base := 0
-		if v := strings.TrimSpace(r.FormValue("base")); v != "" {
-			n, err := strconv.Atoi(v)
-			if err != nil {
-				return outcome{}, invalid("base must be a number")
-			}
-			base = n
+		base, err := regenBase(r)
+		if err != nil {
+			return outcome{}, err
 		}
 		res, err := s.svc.Regenerate(ctx, id, base, truthy(r.FormValue("ai")))
-		if res.Fallback != "" {
-			return outcome{fallback: res.Fallback, notice: fallbackText(res.Fallback) + ". Showing rule-based result."}, err
-		}
-		return outcome{}, err
+		return regenOutcome(res), err
 	})(w, r)
+}
+
+// regenBase reads the "base" form value (0 when absent).
+func regenBase(r *http.Request) (int, error) {
+	v := strings.TrimSpace(r.FormValue("base"))
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, invalid("base must be a number")
+	}
+	return n, nil
+}
+
+// regenOutcome is the notice a Regenerate result shows; the synchronous and
+// the background paths share it.
+func regenOutcome(res app.Regenerated) outcome {
+	if res.Fallback != "" {
+		return outcome{fallback: res.Fallback, notice: fallbackText(res.Fallback) + ". Showing rule-based result."}
+	}
+	return outcome{}
+}
+
+// jobView is the data of the "job" panel.
+type jobView struct {
+	ProfileID int64
+	JobID     string
+	Elapsed   int
+}
+
+// startRegenerate starts the background job and answers with its panel.
+func (s *server) startRegenerate(w http.ResponseWriter, r *http.Request) {
+	id, err := profileID(r)
+	if err == nil {
+		err = parseForm(w, r)
+	}
+	base := 0
+	if err == nil {
+		base, err = regenBase(r)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if _, err := s.svc.Profile(r.Context(), id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	j, err := s.svc.StartRegenerate(r.Context(), id, base)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.draw(w, r, http.StatusOK, "job", s.jobView(j))
+}
+
+func (s *server) jobView(j app.Job) jobView {
+	return jobView{ProfileID: j.ProfileID, JobID: j.ID, Elapsed: int(max(0, time.Since(j.Started)/time.Second))}
+}
+
+// jobPage answers the polling request of the job panel: the panel while the
+// job runs, the whole dashboard once it ended.
+func (s *server) jobPage(w http.ResponseWriter, r *http.Request) {
+	id, err := profileID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	j, ok := s.svc.Job(id, r.PathValue("job"))
+	if !ok {
+		// htmx does not swap error statuses, so the panel only learns that the
+		// job is gone when the answer is 200.
+		status := http.StatusNotFound
+		if isHX(r) {
+			status = http.StatusOK
+		}
+		s.draw(w, r, status, "job_expired", nil)
+		return
+	}
+	if j.State == app.JobRunning {
+		s.draw(w, r, http.StatusOK, "job", s.jobView(j))
+		return
+	}
+	out := regenOutcome(j.Result)
+	if j.Err != nil {
+		out = outcome{notice: userMessage(j.Err), kind: "warn"}
+		if statusFor(j.Err) == http.StatusInternalServerError {
+			s.log.Error("background regenerate failed", "profile", id, "job", j.ID, "err", j.Err)
+			out.kind = "error"
+		}
+	}
+	w.Header().Set("HX-Retarget", "#dash")
+	w.Header().Set("HX-Reswap", "outerHTML")
+	s.drawDash(w, r, id, out)
 }
 
 func truthy(v string) bool { return v == "1" || v == "true" || v == "on" }

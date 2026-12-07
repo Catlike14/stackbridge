@@ -795,6 +795,7 @@ func TestCredentialsFallbackBadge(t *testing.T) {
 	id := f.seed(t)
 	f.ai.err = fmt.Errorf("x: %w: %w: %w", agent.ErrCredentials, agent.ErrUnavailable, agent.ErrPermanent)
 	rec := f.do("POST", idPath(id, "/path"), "base=1&ai=1", map[string]string{"HX-Request": "true"})
+	rec = f.pollJob(t, id, rec)
 	b := rec.Body.String()
 	if !strings.Contains(b, "AI provider rejected the credentials — check Settings") {
 		t.Errorf("badge lacks the credentials message:\n%.800s", b)

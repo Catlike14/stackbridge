@@ -37,11 +37,17 @@ type Service struct {
 	// TopicsBudget bounds one round of AI topic generation; cmd sets it to the
 	// AI deadline. 0 falls back to topicsTimeout.
 	TopicsBudget time.Duration
+	// AIDeadline is the AI call deadline (cmd sets it from the config); it
+	// only sizes the timeout of background jobs. 0 means 60 s.
+	AIDeadline time.Duration
 	// topicsTimeout bounds one round of AI topic generation; 0 means
 	// defaultTopicsTimeout.
 	topicsTimeout time.Duration
 	// Log receives warnings; nil means slog.Default.
 	Log *slog.Logger
+
+	// jobs holds the background Regenerate jobs.
+	jobs jobRegistry
 }
 
 func (s *Service) logger() *slog.Logger {

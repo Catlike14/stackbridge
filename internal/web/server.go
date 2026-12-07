@@ -73,6 +73,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/{id}/gaps", s.addGapPage)
 	mux.HandleFunc("POST /profiles/{id}/gaps/{skill}/remove", s.removeGapPage)
 	mux.HandleFunc("POST /profiles/{id}/path", s.regeneratePage)
+	mux.HandleFunc("GET /profiles/{id}/jobs/{job}", s.jobPage)
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}", s.stepPage)
 	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
 	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)

@@ -259,7 +259,7 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 		}
 	}
 	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: cfg.Demo, Log: log,
-		TopicsBudget: cfg.Deadline}
+		TopicsBudget: cfg.Deadline, AIDeadline: cfg.Deadline}
 
 	if cfg.Seed || cfg.SeedOnly {
 		id, err := svc.Seed(ctx)
@@ -310,6 +310,10 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	if err := srv.Shutdown(sctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Warn("graceful shutdown incomplete; closing connections", "err", err)
 		_ = srv.Close()
+	}
+	// Running Regenerate jobs write to the store, so they stop before it closes.
+	if err := svc.Shutdown(sctx); err != nil {
+		log.Warn("background jobs did not stop in time", "err", err)
 	}
 	return nil
 }
