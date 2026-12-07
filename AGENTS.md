@@ -21,17 +21,19 @@ gracefully when it fails. Go 1.26, stdlib first.
 | `make lint` | gofmt check, `go vet`, `go tool staticcheck` — must be clean |
 | `make run` | build and run on :8080 with demo seed and demo controls |
 | `make smoke` | end-to-end smoke test without an LLM |
-| `make integration` | one live call to the `claude` CLI (needs it logged in) |
+| `make integration` | live calls to configured providers (`claude` CLI, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); skipped without credentials |
+| `make docker` | build the Docker image |
+| `make release` | cross-compile binaries and `SHA256SUMS` into `dist/` |
 
 ## Package map (dependencies point down)
 
 ```
-cmd/stackbridge   wiring, flags, graceful shutdown
+cmd/stackbridge   wiring, config, subcommands (serve, backup, version, healthcheck), graceful shutdown
 internal/web      HTTP: html/template + htmx pages, JSON API /api/v1
 internal/app      use-cases shared by HTML and JSON handlers
 internal/advisor  AI features (goal, transfer, debate, coach) + rule fallbacks
-internal/agent    LLM provider chain, claude/codex CLI providers, faults, run log types
-internal/store    SQLite (modernc.org/sqlite), versioned paths, completions
+internal/agent    LLM provider chain; Anthropic API, OpenAI-compatible and claude/codex CLI providers; registry; faults; run log types
+internal/store    SQLite (modernc.org/sqlite), embedded migrations, versioned paths, completions, backup
 internal/path     path building, progress, diff, reorder, schedule (pure)
 internal/gap      gap analysis (pure)
 internal/catalog  embedded goals, curriculum, transfer tables (pure)
@@ -41,7 +43,7 @@ internal/skillgraph  embedded skills.json graph (pure)
 
 ## Go conventions (judged on idiomatic Go)
 
-- Stdlib first. Only runtime dep: `modernc.org/sqlite`. Tests: stdlib `testing` only.
+- Stdlib first. Only runtime deps: `modernc.org/sqlite` and `github.com/anthropics/anthropic-sdk-go/v2`. Tests: stdlib `testing` only.
 - `context.Context` is the first parameter of anything doing I/O or LLM calls.
 - Errors: return them, wrap with `fmt.Errorf("doing x: %w", err)`, sentinel
   `var ErrX = errors.New("pkg: ...")`, check with `errors.Is/As`. No panics for control flow.

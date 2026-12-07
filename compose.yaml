@@ -1,0 +1,21 @@
+services:
+  stackbridge:
+    # Builds the image from this checkout. To use a published image instead,
+    # replace `build: .` with `image: ghcr.io/<owner>/stackbridge:latest`.
+    build: .
+    # The container listens on all interfaces, but the port is published on
+    # the host loopback only.
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - stackbridge-data:/data
+    env_file:
+      - .env
+    environment:
+      # Safe only because the port above is bound to 127.0.0.1. Remove this and
+      # set STACKBRIDGE_PASSWORD in .env before publishing the port to a network.
+      STACKBRIDGE_ALLOW_NO_AUTH: "1"
+    restart: unless-stopped
+
+volumes:
+  stackbridge-data:

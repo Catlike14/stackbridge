@@ -3,6 +3,7 @@
 StackBridge turns a developer's skills and a goal (role, project or new stack) into a gap
 analysis and a step-by-step learning path. An LLM agent adapts the path to what you already
 know, and the service keeps working with rule-based fallbacks when the agent fails.
+It is a single-user, self-hosted app: one Go binary (or one small Docker image) and one SQLite file.
 
 Capabilities:
 
@@ -16,42 +17,168 @@ Capabilities:
 |---|---|
 | ![Dashboard with an AI-adjusted learning path](docs/img/dashboard.png) | ![Agent run log with fallbacks](docs/img/agent-log.png) |
 
-## Stack
-
-Go 1.26, standard library `net/http` + `html/template` + htmx, SQLite via `modernc.org/sqlite`
-(pure Go, no cgo).
-
-## Requirements
-
-- Go 1.26.
-- Optional: the `claude` or `codex` CLI, installed and logged in. The service shells out to
-  them headlessly. Without them it runs entirely on rule-based fallbacks.
-
 ## Quick start
 
+### Docker
+
 ```
-make run
+cp .env.example .env        # add an API key if you want AI; optional
+docker compose up -d
 ```
 
-Open http://localhost:8080. `make run` builds the binary and starts it with a demo profile
-("Demo: PHP developer") and the demo clock buttons. The fault controls on the agent page are always available. The demo starts by
-clicking Regenerate on the dashboard.
+Open http://localhost:8080. The compose file publishes the port on `127.0.0.1` only and keeps
+data in the `stackbridge-data` volume (`/data/stackbridge.db`). The image is distroless and runs
+as a non-root user. It does not contain the `claude` or `codex` CLIs, so inside Docker use an API
+provider (see below). Without any provider the app runs on rule-based fallbacks.
 
-## Configuration
+Without compose:
+
+```
+docker build -t stackbridge .
+docker run -d -p 127.0.0.1:8080:8080 -v stackbridge-data:/data \
+  -e STACKBRIDGE_ALLOW_NO_AUTH=1 --env-file .env stackbridge
+```
+
+`STACKBRIDGE_ALLOW_NO_AUTH=1` is needed because the container listens on `:8080`; it is safe
+only because the host port is bound to `127.0.0.1`. To publish the port on a network, set
+`STACKBRIDGE_PASSWORD` instead.
+
+### Binary
+
+Download a binary from the GitHub releases page (linux, darwin and windows, amd64 and arm64,
+with `SHA256SUMS`), then:
+
+```
+./stackbridge_linux_amd64            # listens on 127.0.0.1:8080, creates stackbridge.db here
+./stackbridge_linux_amd64 version
+```
+
+### From source
+
+Needs Go 1.26.
+
+```
+make run     # builds and starts on :8080 with the demo profile and demo controls
+make build   # bin/stackbridge only
+```
+
+`make run` seeds "Demo: PHP developer" and enables the demo banner and clock buttons. Start the
+demo by clicking Regenerate on the dashboard.
+
+## Configure AI
+
+AI is optional. Providers are tried in order; each is configured only when its credentials or
+binary are found. `STACKBRIDGE_PROVIDERS` is `auto` (default: every configured provider, in the
+table order), `none`, or a comma list such as `openai,claude`. A name listed explicitly but not
+configured is skipped with a startup warning. See the current set on the `/settings` page.
+
+| Provider | Configured when | Model |
+|---|---|---|
+| `anthropic` (Anthropic Messages API, structured outputs) | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set | `STACKBRIDGE_ANTHROPIC_MODEL` (`claude-opus-5-5`), effort `STACKBRIDGE_ANTHROPIC_EFFORT` (`low`) |
+| `openai` (any OpenAI-compatible `/chat/completions`) | `OPENAI_API_KEY` or `STACKBRIDGE_OPENAI_BASE_URL` is set | `STACKBRIDGE_OPENAI_MODEL` (`gpt-5.4-mini`); base URL default `https://api.openai.com/v1` |
+| `claude-cli` (alias `claude`) | `claude` is on `PATH` | `STACKBRIDGE_MODEL_CLAUDE` (`haiku`) |
+| `codex-cli` (alias `codex`) | `codex` is on `PATH` | `STACKBRIDGE_MODEL_CODEX` (CLI default) |
+
+API keys are read from the environment only. They are never logged, rendered, stored or put in
+error messages; the settings page only says "configured".
+
+### Anthropic API
+
+```
+export ANTHROPIC_API_KEY=...        # or ANTHROPIC_AUTH_TOKEN
+```
+
+StackBridge enables the `anthropic` provider only when one of these variables is set. Credentials
+saved by other tools (for example a CLI login) are not detected.
+
+### OpenAI and OpenAI-compatible servers
+
+```
+export OPENAI_API_KEY=...
+```
+
+The same provider works with Ollama, LM Studio, OpenRouter and similar servers. The server must
+support `response_format` of type `json_schema`; a model that cannot follow it falls back to rules.
+
+```
+# Ollama running locally, no key needed
+export STACKBRIDGE_PROVIDERS=openai
+export STACKBRIDGE_OPENAI_BASE_URL=http://localhost:11434/v1
+export STACKBRIDGE_OPENAI_MODEL=llama3.1
+```
+
+From Docker, reach a server on the host with `http://host.docker.internal:11434/v1` (on Linux add
+`extra_hosts: ["host.docker.internal:host-gateway"]` to the compose service).
+
+### Use your existing Claude or ChatGPT subscription
+
+Run StackBridge on the host (binary or source, not Docker) next to the logged-in `claude` and/or
+`codex` CLI. StackBridge calls them headlessly, so no API key is needed.
+
+```
+claude        # log in once
+codex login   # log in once
+./stackbridge
+```
+
+### Other settings
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `STACKBRIDGE_ADDR` | `:8080` | Listen address (flag `-addr`) |
-| `STACKBRIDGE_DB` | `stackbridge.db` | SQLite file (flag `-db`) |
-| `STACKBRIDGE_PROVIDERS` | `claude,codex` | Ordered provider list; `none` disables the LLM |
-| `STACKBRIDGE_MODEL_CLAUDE` | `haiku` | Model passed to the `claude` CLI |
-| `STACKBRIDGE_MODEL_CODEX` | CLI default | Model passed to the `codex` CLI |
+| `STACKBRIDGE_ADDR` | `127.0.0.1:8080` (`:8080` in Docker) | Listen address (flag `-addr`) |
+| `STACKBRIDGE_DB` | `stackbridge.db` (`/data/stackbridge.db` in Docker) | SQLite file (flag `-db`) |
+| `STACKBRIDGE_PASSWORD` | unset | Turns on the single-user login |
+| `STACKBRIDGE_ALLOW_NO_AUTH` | unset | `1` allows a non-loopback address without a password |
+| `STACKBRIDGE_COOKIE_SECURE` | unset | `1` marks the session cookie `Secure` (behind TLS) |
+| `STACKBRIDGE_AI_ATTEMPT_TIMEOUT` | `30s` | Timeout of one provider attempt |
+| `STACKBRIDGE_AI_DEADLINE` | `60s` | Timeout of one agent call, across attempts |
+| `STACKBRIDGE_AI_MAX_CONCURRENT` | `2` | AI calls in flight; others wait |
+| `STACKBRIDGE_LOG_FORMAT` | `text` | `text` or `json` |
+| `STACKBRIDGE_LOG_LEVEL` | `info` | `info` or `debug` |
+| `STACKBRIDGE_DEMO` | unset | `1` enables the demo banner, the simulated clock and fault controls |
+| `STACKBRIDGE_FAULT_INJECTION` | unset | `1` enables fault controls without the demo |
 | `STACKBRIDGE_LLM_FAULT` | none | Initial injected fault: `error`, `timeout` or `garbage` |
-| `STACKBRIDGE_DEMO` | unset | `1` enables the demo banner and the simulated clock ("Next day") |
 
 Flags: `-seed` creates the demo profile if missing; `-seed-only` seeds and exits.
+Subcommands: `stackbridge [serve]`, `backup`, `version`, `healthcheck`.
+
+## Security
+
+- Default listen address is `127.0.0.1:8080`: only your machine can connect.
+- Set `STACKBRIDGE_PASSWORD` to turn on a login (an HMAC-signed `HttpOnly`, `SameSite=Lax`
+  session cookie, 30 days). The JSON API accepts the same cookie or HTTP Basic auth with any
+  user name and that password. Changing the password signs everyone out. Failed logins are
+  rate limited per client address.
+- Listening on a non-loopback address without a password refuses to start, unless
+  `STACKBRIDGE_ALLOW_NO_AUTH=1`. Use that only when something else protects the port.
+- State-changing requests from other origins are rejected (cross-origin protection), and every
+  response carries a strict Content-Security-Policy (no inline script or style) and other
+  security headers.
+- Behind a TLS reverse proxy set `STACKBRIDGE_COOKIE_SECURE=1`. The login limiter sees the
+  proxy's address for every client, so add rate limiting at the proxy.
+- Fault injection and the demo clock are off unless `STACKBRIDGE_DEMO=1` or
+  `STACKBRIDGE_FAULT_INJECTION=1`.
+- It is a single-user app: there are no accounts and no per-user separation.
+
+See [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## Backups and upgrades
+
+The whole state is one SQLite file.
+
+```
+stackbridge backup ./backup.db                            # consistent copy (VACUUM INTO)
+docker compose exec stackbridge /stackbridge backup /data/backup.db
+```
+
+`backup` refuses to overwrite an existing file. Upgrades run numbered migrations when the app
+starts, so an older database is upgraded in place: stop the app, back up, start the new version.
+A profile can also be exported as JSON (`format_version` 1), imported again, or deleted from the
+profile page and the API.
 
 ## JSON API
+
+With `STACKBRIDGE_PASSWORD` set, add `-u :PASSWORD` (any user name) to each `curl`.
 
 ```
 # list profiles and skills
@@ -74,17 +201,26 @@ curl -X PUT localhost:8080/api/v1/profiles/1/steps/<step-key> \
 
 # agent run log
 curl localhost:8080/api/v1/agent/runs
+
+# export one profile, import it, delete it
+curl localhost:8080/api/v1/profiles/1/export > profile.json
+curl -X POST localhost:8080/api/v1/profiles/import -H 'Content-Type: application/json' -d @profile.json
+curl -X DELETE localhost:8080/api/v1/profiles/1
+
+# configured providers (no secrets) and health
+curl localhost:8080/api/v1/providers
+curl localhost:8080/healthz
 ```
 
 ## Architecture
 
 ```
-cmd/stackbridge   wiring, flags, graceful shutdown
-internal/web      HTTP: html/template + htmx pages, JSON API /api/v1
+cmd/stackbridge   wiring, config, subcommands, graceful shutdown
+internal/web      HTTP: html/template + htmx pages, JSON API /api/v1, auth, headers
 internal/app      use-cases shared by HTML and JSON handlers
-internal/advisor  AI features (goal, transfer, debate, coach) + rule fallbacks
-internal/agent    LLM provider chain, claude/codex CLI providers, faults, run log types
-internal/store    SQLite, versioned paths, completions
+internal/advisor  AI features (goal, transfer, debate, coach, topics) + rule fallbacks
+internal/agent    provider chain; Anthropic API, OpenAI-compatible and claude/codex CLI providers; registry; faults
+internal/store    SQLite, embedded migrations, versioned paths, completions, backup
 internal/path     path building, progress, diff, reorder, schedule (pure)
 internal/gap      gap analysis (pure)
 internal/catalog  embedded goals, curriculum, transfer tables (pure)
@@ -92,14 +228,16 @@ internal/profile  profile domain types and validation (pure)
 internal/skillgraph  embedded skill graph (pure)
 ```
 
-Dependencies point down: handlers stay thin and call `app.Service`.
+Dependencies point down: handlers stay thin and call `app.Service`. Go 1.26 and the standard
+library; the only runtime dependencies are `modernc.org/sqlite` (pure Go, no cgo) and the
+Anthropic Go SDK.
 
 ## How the AI fails gracefully
 
 - Provider chain: providers are tried in order; each gets one retry for transient errors;
   timeouts, invalid output (including output over 1 MiB) and permanent errors such as "not
   logged in" go straight to the next provider.
-- Timeouts: 25 s per attempt, 45 s per agent call, and the parent request cancels the chain.
+- Timeouts: 30 s per attempt, 60 s per agent call (configurable), and the parent request cancels the chain.
 - Validation guardrails: every answer must match a strict JSON schema and pass domain checks
   (a skip needs evidence from a related known skill, otherwise it is halved into a shortening;
   a shortening must be shorter; a reorder must keep open prerequisites first; an answer without
@@ -108,9 +246,9 @@ Dependencies point down: handlers stay thin and call `app.Service`.
   a usable path, with a badge that says why AI was not used.
 - Agent log: every attempt is stored (feature, provider, outcome, error class, latency) and
   shown on the `/agent` page and at `/api/v1/agent/runs`.
-- Fault injection: always available, set `error`, `timeout` or `garbage` on the agent page (or
+- Fault injection: with `STACKBRIDGE_DEMO=1` or `STACKBRIDGE_FAULT_INJECTION=1`, set `error`, `timeout` or `garbage` on the agent page (or
   `STACKBRIDGE_LLM_FAULT`) to watch the fallback happen. Faults only affect the LLM provider chain; with no provider
-  installed the AI features already run on rule-based fallbacks.
+  configured the AI features already run on rule-based fallbacks.
 
 ## Development
 
@@ -119,5 +257,11 @@ Dependencies point down: handlers stay thin and call `app.Service`.
 | `make test` | unit tests |
 | `make race` | tests with the race detector |
 | `make lint` | gofmt check, `go vet`, staticcheck |
+| `make run` | build and run with the demo seed and demo controls |
 | `make smoke` | end-to-end smoke test without an LLM |
-| `make integration` | one live call to the `claude` CLI (needs it logged in) |
+| `make integration` | live calls to configured providers (`claude` CLI, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); skipped without credentials |
+| `make docker` | build the Docker image |
+| `make release` | cross-compile binaries and `SHA256SUMS` into `dist/` |
+
+See [AGENTS.md](AGENTS.md) for conventions, [CHANGELOG.md](CHANGELOG.md) for releases and
+`.worklog/README.md` for the decision log. Licensed under the [MIT License](LICENSE).
