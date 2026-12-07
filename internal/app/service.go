@@ -95,6 +95,10 @@ func (s *Service) SetGoal(ctx context.Context, id int64, g profile.Goal, templat
 	if err != nil {
 		return res, fmt.Errorf("loading profile: %w", err)
 	}
+	p.Goal = g
+	if err := p.Validate(s.Graph); err != nil {
+		return res, err
+	}
 	if templateID != "" {
 		tpl, ok := s.Catalog.Goal(templateID)
 		if !ok {
@@ -104,7 +108,6 @@ func (s *Service) SetGoal(ctx context.Context, id int64, g profile.Goal, templat
 	} else {
 		res = s.Advisor.InterpretGoal(ctx, g.Kind, g.Text)
 	}
-	p.Goal = g
 	if err := s.UpdateProfile(ctx, p); err != nil {
 		return res, err
 	}
@@ -171,14 +174,18 @@ func (s *Service) gaps(ctx context.Context, p profile.Profile) ([]gap.Gap, []cat
 	return gap.Analyze(p, reqs, ov, s.Graph), reqs, nil
 }
 
-// previous returns the steps of the latest stored path, or nil when none exists.
-func (s *Service) previous(ctx context.Context, id int64) ([]path.Step, error) {
+// previous returns the steps of the latest stored path (nil when none exists)
+// and fails with store.ErrStale when its version is not baseVersion, so stale
+// requests are rejected before any AI call. SavePath stays the authority.
+func (s *Service) previous(ctx context.Context, id int64, baseVersion int) ([]path.Step, error) {
 	prev, err := s.Store.LatestPath(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+		prev = path.Path{}
+	} else if err != nil {
 		return nil, fmt.Errorf("loading latest path: %w", err)
+	}
+	if prev.Version != baseVersion {
+		return nil, fmt.Errorf("path is at version %d, not %d: %w", prev.Version, baseVersion, store.ErrStale)
 	}
 	return prev.Steps, nil
 }
@@ -194,7 +201,7 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 	if err != nil {
 		return Regenerated{}, err
 	}
-	old, err := s.previous(ctx, id)
+	old, err := s.previous(ctx, id, baseVersion)
 	if err != nil {
 		return Regenerated{}, err
 	}
@@ -234,6 +241,9 @@ func (s *Service) AcceptOrder(ctx context.Context, id int64, baseVersion int, or
 	latest, err := s.Store.LatestPath(ctx, id)
 	if err != nil {
 		return Regenerated{}, fmt.Errorf("loading latest path: %w", err)
+	}
+	if latest.Version != baseVersion {
+		return Regenerated{}, fmt.Errorf("path is at version %d, not %d: %w", latest.Version, baseVersion, store.ErrStale)
 	}
 	steps, err := path.Reorder(latest.Steps, order)
 	if err != nil {

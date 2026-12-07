@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Catlike14/stackbridge/internal/advisor"
 	"github.com/Catlike14/stackbridge/internal/agent"
 	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/gap"
 	"github.com/Catlike14/stackbridge/internal/path"
 	"github.com/Catlike14/stackbridge/internal/profile"
 	"github.com/Catlike14/stackbridge/internal/skillgraph"
@@ -30,11 +32,15 @@ var keyRE = regexp.MustCompile(`"key":"([^"]+)"`)
 
 // fakeAI answers each feature with a canned JSON document. For "transfer" it
 // shortens the first open step of the prompt to the minimum.
-type fakeAI struct{ answers map[string]string }
+type fakeAI struct {
+	calls   atomic.Int32
+	answers map[string]string
+}
 
-func (f fakeAI) Name() string { return "fake" }
+func (f *fakeAI) Name() string { return "fake" }
 
-func (f fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+func (f *fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+	f.calls.Add(1)
 	if req.Feature == "transfer" {
 		m := keyRE.FindStringSubmatch(req.Prompt)
 		if m == nil {
@@ -50,7 +56,7 @@ func (f fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage,
 	return json.RawMessage(a), nil
 }
 
-func newService(t *testing.T) *Service {
+func newService(t *testing.T) (*Service, *fakeAI) {
 	t.Helper()
 	ctx := context.Background()
 	g, err := skillgraph.Default()
@@ -66,8 +72,9 @@ func newService(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	ai := &fakeAI{answers: map[string]string{"goal": `{"requirements":[]}`}}
 	chain := &agent.Chain{
-		Providers:      []agent.Completer{fakeAI{}},
+		Providers:      []agent.Completer{ai},
 		AttemptTimeout: time.Second,
 		Deadline:       2 * time.Second,
 		Recorder:       st,
@@ -77,7 +84,7 @@ func newService(t *testing.T) *Service {
 		Store: st, Graph: g, Catalog: cat,
 		Advisor: &advisor.Advisor{Chain: chain, Graph: g, Catalog: cat, Recorder: st},
 		Now:     func() time.Time { return now },
-	}
+	}, ai
 }
 
 func phpDev() profile.Profile {
@@ -87,9 +94,36 @@ func phpDev() profile.Profile {
 	}
 }
 
+func mustCreate(t *testing.T, s *Service, p profile.Profile) int64 {
+	t.Helper()
+	id, err := s.CreateProfile(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func mustReqs(t *testing.T, s *Service, id int64) []catalog.Requirement {
+	t.Helper()
+	r, err := s.Store.Requirements(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func mustOv(t *testing.T, s *Service, id int64) gap.Overrides {
+	t.Helper()
+	o, err := s.Store.Overrides(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
 func TestEndToEndPHPToGo(t *testing.T) {
 	ctx := context.Background()
-	s := newService(t)
+	s, _ := newService(t)
 	id, err := s.CreateProfile(ctx, phpDev())
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +150,7 @@ func TestEndToEndPHPToGo(t *testing.T) {
 	if err := s.SetStepStatus(ctx, id, first, path.Done); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ = s.Dashboard(ctx, id); !d.HasNext || d.Next.Key != second {
+	if d, err = s.Dashboard(ctx, id); err != nil || !d.HasNext || d.Next.Key != second {
 		t.Fatalf("next after done = %+v", d.Next)
 	}
 	if err := s.SetStepStatus(ctx, id, "nope", path.Done); !errors.Is(err, store.ErrNotFound) {
@@ -141,32 +175,39 @@ func TestEndToEndPHPToGo(t *testing.T) {
 	if r2.Path.Steps[0].Key != first || r2.Path.Steps[0].Status != path.Done {
 		t.Errorf("first step = %+v, want %q done", r2.Path.Steps[0], first)
 	}
-	if d, _ = s.Dashboard(ctx, id); d.Diff == nil || len(d.Diff.Removed) != len(r2.Diff.Removed) {
+	if d, err = s.Dashboard(ctx, id); err != nil || d.Diff == nil || len(d.Diff.Removed) != len(r2.Diff.Removed) {
 		t.Errorf("dashboard v2 diff = %+v", d.Diff)
 	}
 }
 
 func TestRegenerateStale(t *testing.T) {
 	ctx := context.Background()
-	s := newService(t)
-	id, _ := s.CreateProfile(ctx, phpDev())
+	s, ai := newService(t)
+	id := mustCreate(t, s, phpDev())
 	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Regenerate(ctx, id, 0, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Regenerate(ctx, id, 0, false); !errors.Is(err, store.ErrStale) {
+	before := ai.calls.Load()
+	if _, err := s.Regenerate(ctx, id, 0, true); !errors.Is(err, store.ErrStale) {
 		t.Fatalf("err = %v, want ErrStale", err)
+	}
+	if _, err := s.AcceptOrder(ctx, id, 0, nil); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("AcceptOrder err = %v, want ErrStale", err)
+	}
+	if n := ai.calls.Load(); n != before {
+		t.Errorf("AI called %d times for stale requests", n-before)
 	}
 }
 
 func TestZeroGaps(t *testing.T) {
 	ctx := context.Background()
-	s := newService(t)
+	s, _ := newService(t)
 	p := phpDev()
 	p.Skills = append(p.Skills, profile.SkillLevel{SkillID: skGo, Level: profile.Expert})
-	id, _ := s.CreateProfile(ctx, p)
+	id := mustCreate(t, s, p)
 	// No requirements and a goal text that matches nothing: empty set.
 	r, err := s.Regenerate(ctx, id, 0, false)
 	if err != nil || len(r.Path.Steps) != 0 || r.Path.Version != 1 {
@@ -180,8 +221,8 @@ func TestZeroGaps(t *testing.T) {
 
 func TestSetGoalUnknownTemplate(t *testing.T) {
 	ctx := context.Background()
-	s := newService(t)
-	id, _ := s.CreateProfile(ctx, phpDev())
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
 	_, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "x"}, "missing")
 	if !errors.Is(err, profile.ErrInvalid) {
 		t.Fatalf("err = %v", err)
@@ -190,33 +231,33 @@ func TestSetGoalUnknownTemplate(t *testing.T) {
 
 func TestSetGoalEmptyRequirementsKeepsPrevious(t *testing.T) {
 	ctx := context.Background()
-	s := newService(t)
-	id, _ := s.CreateProfile(ctx, phpDev())
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
 	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := s.Store.Requirements(ctx, id)
+	before := mustReqs(t, s, id)
 	res, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalRole, Text: "something odd"}, "")
-	if err != nil || res.AI {
-		t.Fatalf("res = %+v, %v", res, err) // fake has no goal answer: rules fallback
+	if err != nil || res.AI || len(res.Value) != 0 || res.Fallback == "" {
+		t.Fatalf("res = %+v, %v", res, err) // fake returns no requirements
 	}
-	after, _ := s.Store.Requirements(ctx, id)
-	if len(res.Value) == 0 && !slices.Equal(before, after) {
+	after := mustReqs(t, s, id)
+	if len(before) == 0 || !slices.Equal(before, after) {
 		t.Errorf("requirements changed: %v -> %v", before, after)
 	}
 }
 
 func TestAddRemoveGap(t *testing.T) {
 	ctx := context.Background()
-	s := newService(t)
-	id, _ := s.CreateProfile(ctx, phpDev())
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
 	if err := s.RemoveGap(ctx, id, skDocker); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RemoveGap(ctx, id, skDocker); err != nil {
 		t.Fatal(err)
 	}
-	ov, _ := s.Store.Overrides(ctx, id)
+	ov := mustOv(t, s, id)
 	if len(ov.Remove) != 1 {
 		t.Fatalf("remove = %v", ov.Remove)
 	}
@@ -226,22 +267,22 @@ func TestAddRemoveGap(t *testing.T) {
 	if err := s.AddGap(ctx, id, skDocker, profile.Advanced); err != nil {
 		t.Fatal(err)
 	}
-	ov, _ = s.Store.Overrides(ctx, id)
+	ov = mustOv(t, s, id)
 	if len(ov.Remove) != 0 || len(ov.Add) != 1 || ov.Add[0].Level != profile.Advanced {
 		t.Fatalf("overrides = %+v", ov)
 	}
 	if err := s.RemoveGap(ctx, id, skDocker); err != nil {
 		t.Fatal(err)
 	}
-	if ov, _ = s.Store.Overrides(ctx, id); len(ov.Add) != 0 || len(ov.Remove) != 1 {
+	if ov = mustOv(t, s, id); len(ov.Add) != 0 || len(ov.Remove) != 1 {
 		t.Fatalf("overrides = %+v", ov)
 	}
 }
 
 func TestAcceptOrderAndCoach(t *testing.T) {
 	ctx := context.Background()
-	s := newService(t)
-	id, _ := s.CreateProfile(ctx, phpDev())
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
 	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +309,62 @@ func TestAcceptOrderAndCoach(t *testing.T) {
 	}
 	if _, err := s.Runs(ctx, 10); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestSetGoalInvalidSkipsAI(t *testing.T) {
+	ctx := context.Background()
+	s, ai := newService(t)
+	id := mustCreate(t, s, phpDev())
+	_, err := s.SetGoal(ctx, id, profile.Goal{Kind: "bogus", Text: "x"}, "")
+	if !errors.Is(err, profile.ErrInvalid) || ai.calls.Load() != 0 {
+		t.Fatalf("err = %v, AI calls = %d", err, ai.calls.Load())
+	}
+}
+
+func TestAddGapInvalid(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
+	if err := s.AddGap(ctx, id, 999999, profile.Advanced); !errors.Is(err, profile.ErrInvalid) {
+		t.Errorf("unknown skill err = %v", err)
+	}
+	if err := s.AddGap(ctx, id, skDocker, 9); !errors.Is(err, profile.ErrInvalid) {
+		t.Errorf("bad level err = %v", err)
+	}
+}
+
+func TestSetStepStatus(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
+	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Regenerate(ctx, id, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := r.Path.Steps[0].Key
+	status := func() path.Status {
+		t.Helper()
+		l, err := s.Store.LatestPath(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Steps[0].Status
+	}
+	if err := s.SetStepStatus(ctx, id, key, path.Skipped); err != nil || status() != path.Skipped {
+		t.Fatalf("skipped: %v, status %q", err, status())
+	}
+	if err := s.SetStepStatus(ctx, id, key, path.Done); err != nil || status() != path.Done {
+		t.Fatalf("done: %v, status %q", err, status())
+	}
+	if err := s.SetStepStatus(ctx, id, key, path.Todo); err != nil || status() != path.Todo {
+		t.Fatalf("todo: %v, status %q", err, status())
+	}
+	cs, err := s.Store.Completions(ctx, id)
+	if err != nil || len(cs) != 0 {
+		t.Errorf("completions = %v, %v", cs, err)
 	}
 }
