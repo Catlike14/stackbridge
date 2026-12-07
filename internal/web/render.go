@@ -58,10 +58,11 @@ func newRenderer(svc *app.Service) (*renderer, error) {
 			}
 			return fmt.Sprintf("skill %d", id)
 		},
-		"pathEscape":  url.PathEscape,
-		"isGenerated": func(key string) bool { return strings.HasPrefix(key, "gen-") },
-		"httpsLink":   func(u string) bool { return strings.HasPrefix(u, "https://") },
-		"saved":       func(st path.Step) int { return st.BaseMinutes - st.Minutes },
+		"pathEscape":   url.PathEscape,
+		"fallbackText": fallbackText,
+		"isGenerated":  func(key string) bool { return strings.HasPrefix(key, "gen-") },
+		"httpsLink":    func(u string) bool { return strings.HasPrefix(u, "https://") },
+		"saved":        func(st path.Step) int { return st.BaseMinutes - st.Minutes },
 	}
 	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "today.html", "debate.html", "coach.html", "agent_log.html", "notice.html", "test_result.html"}
 	base := template.New("").Funcs(funcs)

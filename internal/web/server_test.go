@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -786,5 +787,19 @@ func TestCoachGetDoesNotCallProvider(t *testing.T) {
 	}
 	if got := f.ai.calls.Load(); got != before {
 		t.Errorf("blocked POST made %d provider calls", got-before)
+	}
+}
+
+func TestCredentialsFallbackBadge(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	f.ai.err = fmt.Errorf("x: %w: %w: %w", agent.ErrCredentials, agent.ErrUnavailable, agent.ErrPermanent)
+	rec := f.do("POST", idPath(id, "/path"), "base=1&ai=1", map[string]string{"HX-Request": "true"})
+	b := rec.Body.String()
+	if !strings.Contains(b, "AI provider rejected the credentials — check Settings") {
+		t.Errorf("badge lacks the credentials message:\n%.800s", b)
+	}
+	if strings.Contains(b, "AI unavailable") {
+		t.Errorf("badge still says AI unavailable:\n%.800s", b)
 	}
 }

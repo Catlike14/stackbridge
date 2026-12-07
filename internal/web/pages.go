@@ -422,7 +422,7 @@ func (s *server) regeneratePage(w http.ResponseWriter, r *http.Request) {
 		}
 		res, err := s.svc.Regenerate(ctx, id, base, truthy(r.FormValue("ai")))
 		if res.Fallback != "" {
-			return outcome{fallback: res.Fallback, notice: "AI unavailable — " + res.Fallback + ". Showing rule-based result."}, err
+			return outcome{fallback: res.Fallback, notice: fallbackText(res.Fallback) + ". Showing rule-based result."}, err
 		}
 		return outcome{}, err
 	})(w, r)
@@ -462,6 +462,15 @@ func (s *server) orderPage(w http.ResponseWriter, r *http.Request) {
 // aiBadge converts an advisor result's provenance into a badge.
 func aiBadge[T any](res advisor.Result[T]) badge {
 	return newBadge(res.AI, res.Provider, res.Fallback)
+}
+
+// fallbackText turns a fallback reason into the sentence shown to the user.
+// Reasons that already start with "AI" stand alone.
+func fallbackText(reason string) string {
+	if strings.HasPrefix(reason, "AI ") {
+		return reason
+	}
+	return "AI unavailable — " + reason
 }
 
 func newBadge(ai bool, provider, fallback string) badge {

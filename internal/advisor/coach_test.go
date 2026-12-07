@@ -3,6 +3,7 @@ package advisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -66,6 +67,7 @@ func TestFallbackReasons(t *testing.T) {
 		"timeout":     {agent.ErrTimeout, "AI timed out"},
 		"unavailable": {agent.ErrUnavailable, "AI unavailable"},
 		"other":       {errors.New("boom"), "AI unavailable"},
+		"credentials": {fmt.Errorf("x: %w: %w: %w", agent.ErrCredentials, agent.ErrUnavailable, agent.ErrPermanent), "AI provider rejected the credentials — check Settings"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, _ := newAdvisor(t, &fakeCompleter{err: c.err})
