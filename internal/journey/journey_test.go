@@ -372,3 +372,31 @@ func TestDoneEventTitle(t *testing.T) {
 		t.Errorf("done events = %v", got)
 	}
 }
+
+func TestFutureEntriesIgnored(t *testing.T) {
+	now := at(5, 12, 0)
+	s := step("a", 1, profile.Level(1), 60, path.Done)
+	log := []path.StudyEntry{
+		entry(path.StudyPart, 10, at(5, 8, 0)),
+		entry(path.StudyPart, 15, at(6, 8, 0)),
+		entry(path.StudyDone, 20, at(7, 8, 0)),
+	}
+	j := Build(path.Path{Steps: []path.Step{s}}, nil, log, now)
+	if j.MinutesStudied != 10 || j.Streak != 1 || j.BestStreak != 1 {
+		t.Errorf("got minutes=%d streak=%d best=%d, want 10/1/1", j.MinutesStudied, j.Streak, j.BestStreak)
+	}
+	for _, e := range j.History {
+		if e.At.After(now) && e.Kind == "done" {
+			t.Errorf("future event in history: %+v", e)
+		}
+	}
+}
+
+func TestExhaustedTodoStepCountsFinished(t *testing.T) {
+	s := step("a", 1, profile.Level(1), 30, path.Todo)
+	s.DoneMinutes = 30
+	j := BuildCore(path.Path{Steps: []path.Step{s}}, nil, at(5, 8, 0))
+	if len(j.Stages) != 1 || j.Stages[0].State != Cleared || j.Stages[0].Finished != 1 {
+		t.Errorf("stage = %+v, want cleared", j.Stages)
+	}
+}

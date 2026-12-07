@@ -69,6 +69,7 @@ type Journey struct {
 // Build derives the journey. versions is newest first; days are taken in
 // now's location; the history is newest first and capped at 50 events.
 func Build(latest path.Path, versions []path.Path, log []path.StudyEntry, now time.Time) Journey {
+	log = upTo(log, now)
 	j := BuildCore(latest, log, now)
 	j.History = history(latest, versions, log, j.Stages, j.Milestones)
 	return j
@@ -79,6 +80,7 @@ func Build(latest path.Path, versions []path.Path, log []path.StudyEntry, now ti
 // show the history.
 func BuildCore(latest path.Path, log []path.StudyEntry, now time.Time) Journey {
 	var j Journey
+	log = upTo(log, now)
 	j.Stages = buildStages(latest.Steps)
 
 	entries := make([]path.StudyEntry, 0, len(log))
@@ -96,8 +98,22 @@ func BuildCore(latest path.Path, log []path.StudyEntry, now time.Time) Journey {
 	return j
 }
 
+// upTo drops study entries after now: imports may carry entries up to a day ahead.
+func upTo(log []path.StudyEntry, now time.Time) []path.StudyEntry {
+	out := make([]path.StudyEntry, 0, len(log))
+	for _, e := range log {
+		if !e.At.After(now) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// finished reports whether a step no longer blocks its stage: done, skipped,
+// or a todo step with no minutes left.
 func finished(s path.Step) bool {
-	return s.Status == path.Done || s.Status == path.Skipped || s.Mode == path.Skip
+	return s.Status == path.Done || s.Status == path.Skipped || s.Mode == path.Skip ||
+		max(0, s.Minutes-s.DoneMinutes) <= 0
 }
 
 func buildStages(steps []path.Step) []Stage {
