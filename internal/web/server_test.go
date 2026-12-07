@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/Catlike14/stackbridge/internal/agent"
 	"github.com/Catlike14/stackbridge/internal/app"
 	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/path"
 	"github.com/Catlike14/stackbridge/internal/profile"
 	"github.com/Catlike14/stackbridge/internal/skillgraph"
 	"github.com/Catlike14/stackbridge/internal/store"
@@ -520,4 +522,86 @@ func TestDoneStepsCollapsed(t *testing.T) {
 	if !strings.Contains(b, "✓ 1 done · 0 skipped") || !strings.Contains(b, "<details") {
 		t.Error("done steps not collapsed into a summary")
 	}
+}
+
+func TestDebateReorderAccept(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	ctx := context.Background()
+	d, err := f.svc.Dashboard(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := make([]string, 0, len(d.Path.Steps))
+	for _, st := range d.Path.Steps {
+		keys = append(keys, st.Key)
+	}
+	var order []string
+	for i := 0; i+1 < len(keys) && order == nil; i++ {
+		cand := slices.Clone(keys)
+		cand[i], cand[i+1] = cand[i+1], cand[i]
+		if validOrder(d.Path.Steps, cand) {
+			order = cand
+		}
+	}
+	if order == nil {
+		t.Skip("no valid swap in seed path")
+	}
+	ob, _ := json.Marshal(map[string]any{"verdict": "reorder", "message": "Fair point, swapping these two.", "order": order})
+	f.ai.answers = map[string]string{"debate": string(ob)}
+
+	rec := f.do("POST", idPath(id, "/debate"), "message="+url.QueryEscape("swap them"), map[string]string{"HX-Request": "true"})
+	b := rec.Body.String()
+	for _, want := range []string{"Fair point", "✨ AI · fake", "Accept", "Keep mine", "Proposed order"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("debate reply lacks %q", want)
+		}
+	}
+	form := url.Values{"base": {"1"}, "order": order}
+	rec = f.do("POST", idPath(id, "/order"), form.Encode(), map[string]string{"HX-Request": "true"})
+	if rec.Code != 200 {
+		t.Fatalf("order = %d %s", rec.Code, rec.Body)
+	}
+	d, err = f.svc.Dashboard(ctx, id)
+	if err != nil || d.Path.Version != 2 || d.Diff == nil || len(d.Diff.Moved) == 0 {
+		t.Fatalf("dashboard = v%d diff %+v err %v", d.Path.Version, d.Diff, err)
+	}
+	if !strings.Contains(rec.Body.String(), "moved") || !strings.Contains(rec.Body.String(), "Path v2") {
+		t.Error("diff banner missing")
+	}
+}
+
+func TestCoachPartial(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	f.ai.answers = map[string]string{"coach": `{"exercise":"Write a tiny HTTP server","read":["Effective Go"],"done_when":"curl returns 200"}`}
+	key := firstStepKey(t, f, id)
+	rec := f.do("GET", idPath(id, "/steps/"+key+"/coach"), "", map[string]string{"HX-Request": "true"})
+	b := rec.Body.String()
+	for _, want := range []string{"Write a tiny HTTP server", "Effective Go", "curl returns 200", "Done when"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("coach lacks %q: %s", want, b)
+		}
+	}
+}
+
+// validOrder reports whether order is a permutation that keeps every step
+// after its prerequisites.
+func validOrder(steps []path.Step, order []string) bool {
+	re, err := path.Reorder(steps, order)
+	if err != nil {
+		return false
+	}
+	pos := map[string]int{}
+	for i, st := range re {
+		pos[st.Key] = i
+	}
+	for _, st := range re {
+		for _, r := range st.Requires {
+			if j, ok := pos[r]; ok && j > pos[st.Key] {
+				return false
+			}
+		}
+	}
+	return true
 }
