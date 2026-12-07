@@ -27,9 +27,12 @@ import (
 )
 
 const (
-	shutdownTimeout = 5 * time.Second
-	// writeTimeout must exceed the AI deadline so slow AI calls can answer.
-	writeTimeout = 120 * time.Second
+	// shutdownTimeout is the grace period for in-flight requests.
+	shutdownTimeout = 10 * time.Second
+	// minWriteTimeout is the floor of the HTTP write timeout; writeMargin is
+	// added on top of the AI work a request can do (see serverWriteTimeout).
+	minWriteTimeout = 120 * time.Second
+	writeMargin     = 30 * time.Second
 )
 
 func main() {
@@ -119,7 +122,7 @@ func parseFlags(fs *flag.FlagSet, args []string, usage string, stdout io.Writer)
 func backup(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
 	fs := newFlagSet("stackbridge backup")
 	dbPath := fs.String("db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
-	help, err := parseFlags(fs, args, "stackbridge backup [-db FILE] DEST (opens and migrates the database first)", stdout)
+	help, err := parseFlags(fs, args, "stackbridge backup [-db FILE] DEST (the source is opened read-only and never migrated)", stdout)
 	if err != nil || help {
 		return err
 	}
@@ -127,15 +130,7 @@ func backup(ctx context.Context, args []string, getenv getenvFunc, stdout io.Wri
 		return errors.New("usage: stackbridge backup [-db FILE] DEST")
 	}
 	dst := fs.Arg(0)
-	if _, err := os.Stat(*dbPath); err != nil {
-		return fmt.Errorf("database: %w", err)
-	}
-	st, err := store.Open(ctx, *dbPath)
-	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
-	}
-	defer st.Close()
-	if err := st.Backup(ctx, dst); err != nil {
+	if err := store.BackupFile(ctx, *dbPath, dst); err != nil {
 		return err
 	}
 	fmt.Fprintln(stdout, "backup written to", dst)
@@ -204,6 +199,9 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 		return err
 	}
 	log := newLogger(stdout, cfg)
+	if warnPlainHTTP(cfg.Addr, cfg.Password, cfg.CookieSecure) {
+		log.Warn("the password and session cookie travel over plain HTTP on a non-loopback address; serve behind an HTTPS reverse proxy and set STACKBRIDGE_COOKIE_SECURE=1", "addr", cfg.Addr)
+	}
 	if cfg.Password == "" && cfg.AllowNoAuth {
 		log.Warn("no STACKBRIDGE_PASSWORD set; anyone who can reach the server has full access", "addr", cfg.Addr)
 	}
@@ -260,7 +258,8 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 			Logger:         log,
 		}
 	}
-	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: cfg.Demo, Log: log}
+	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: cfg.Demo, Log: log,
+		TopicsBudget: cfg.Deadline}
 
 	if cfg.Seed || cfg.SeedOnly {
 		id, err := svc.Seed(ctx)
@@ -293,7 +292,7 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 			Auth:           auth,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
-		WriteTimeout:      writeTimeout,
+		WriteTimeout:      serverWriteTimeout(cfg.Deadline, cfg.Deadline),
 	}
 	errc := make(chan error, 1)
 	go func() {
@@ -309,7 +308,8 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("shutdown: %w", err)
+		log.Warn("graceful shutdown incomplete; closing connections", "err", err)
+		_ = srv.Close()
 	}
 	return nil
 }

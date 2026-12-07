@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Catlike14/stackbridge/internal/agent"
@@ -60,12 +62,24 @@ func loadConfig(args []string, getenv getenvFunc) (config, error) {
 	c.ClaudeModel = envOr(getenv, "STACKBRIDGE_MODEL_CLAUDE", "haiku")
 	c.CodexModel = getenv("STACKBRIDGE_MODEL_CODEX")
 	c.Password = getenv("STACKBRIDGE_PASSWORD")
-	c.AllowNoAuth = getenv("STACKBRIDGE_ALLOW_NO_AUTH") == "1"
-	c.CookieSecure = getenv("STACKBRIDGE_COOKIE_SECURE") == "1"
-	c.Demo = getenv("STACKBRIDGE_DEMO") == "1"
-	c.FaultInjection = getenv("STACKBRIDGE_FAULT_INJECTION") == "1"
+	for _, b := range []struct {
+		key string
+		dst *bool
+	}{
+		{"STACKBRIDGE_ALLOW_NO_AUTH", &c.AllowNoAuth},
+		{"STACKBRIDGE_COOKIE_SECURE", &c.CookieSecure},
+		{"STACKBRIDGE_DEMO", &c.Demo},
+		{"STACKBRIDGE_FAULT_INJECTION", &c.FaultInjection},
+	} {
+		if *b.dst, err = envBool(getenv, b.key); err != nil {
+			return config{}, err
+		}
+	}
 	if c.LLMFault, err = parseFault(getenv("STACKBRIDGE_LLM_FAULT")); err != nil {
 		return config{}, err
+	}
+	if c.LLMFault != agent.NoFault && !c.FaultInjection && !c.Demo {
+		return config{}, errors.New("STACKBRIDGE_LLM_FAULT requires STACKBRIDGE_FAULT_INJECTION=1 or STACKBRIDGE_DEMO=1")
 	}
 	c.LogFormat = envOr(getenv, "STACKBRIDGE_LOG_FORMAT", "text")
 	if c.LogFormat != "text" && c.LogFormat != "json" {
@@ -101,7 +115,15 @@ func newServeFlags(c *config, getenv getenvFunc) *flag.FlagSet {
 func printServeUsage(w io.Writer, getenv getenvFunc) {
 	fs := newServeFlags(&config{}, getenv)
 	fs.SetOutput(w)
-	fmt.Fprintln(w, "Usage: stackbridge [serve] [flags]")
+	fmt.Fprintln(w, "Usage: stackbridge [command] [flags]")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Commands:")
+	fmt.Fprintln(w, "  serve        run the server (default)")
+	fmt.Fprintln(w, "  backup       copy the database to a new file: backup [-db FILE] DEST")
+	fmt.Fprintln(w, "  version      print the version")
+	fmt.Fprintln(w, "  healthcheck  check a running server: healthcheck [-addr ADDR]")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Serve flags:")
 	fs.PrintDefaults()
 }
 
@@ -115,6 +137,47 @@ func envDuration(getenv getenvFunc, key string, def time.Duration) (time.Duratio
 		return 0, fmt.Errorf("invalid %s %q (want a positive duration such as 30s)", key, v)
 	}
 	return d, nil
+}
+
+// envBool parses a boolean variable: 1/true/0/false/empty, case-insensitive.
+// Anything else is an error naming the variable.
+func envBool(getenv getenvFunc, key string) (bool, error) {
+	switch v := getenv(key); strings.ToLower(v) {
+	case "", "0", "false":
+		return false, nil
+	case "1", "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q (want 1, true, 0 or false)", key, v)
+	}
+}
+
+// serverWriteTimeout is the HTTP write timeout: long enough for a topics round
+// plus the AI deadline, never below 120 s.
+func serverWriteTimeout(topicsBudget, aiDeadline time.Duration) time.Duration {
+	return max(minWriteTimeout, topicsBudget+aiDeadline+writeMargin)
+}
+
+// warnPlainHTTP reports whether the server should warn that credentials travel
+// over plain HTTP: a password is set, the address is not loopback and cookies
+// are not marked Secure.
+func warnPlainHTTP(addr, password string, cookieSecure bool) bool {
+	if password == "" || cookieSecure {
+		return false
+	}
+	return !isLoopbackAddr(addr)
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func envPositiveInt(getenv getenvFunc, key string, def int) (int, error) {
@@ -135,14 +198,10 @@ func checkListen(addr, password string, allowNoAuth bool) error {
 	if password != "" || allowNoAuth {
 		return nil
 	}
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
+	if _, _, err := net.SplitHostPort(addr); err != nil {
 		return fmt.Errorf("invalid listen address %q: %w", addr, err)
 	}
-	if host == "localhost" {
-		return nil
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	if isLoopbackAddr(addr) {
 		return nil
 	}
 	return fmt.Errorf("refusing to listen on %s without STACKBRIDGE_PASSWORD; set a password or STACKBRIDGE_ALLOW_NO_AUTH=1", addr)

@@ -110,3 +110,90 @@ func TestLoadConfigCookieSecure(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigStrictBooleans(t *testing.T) {
+	keys := []string{"STACKBRIDGE_ALLOW_NO_AUTH", "STACKBRIDGE_COOKIE_SECURE", "STACKBRIDGE_DEMO", "STACKBRIDGE_FAULT_INJECTION"}
+	for _, key := range keys {
+		for _, tt := range []struct {
+			val     string
+			want    bool
+			wantErr bool
+		}{
+			{"", false, false}, {"0", false, false}, {"false", false, false}, {"FALSE", false, false},
+			{"1", true, false}, {"true", true, false}, {"True", true, false},
+			{"yes", false, true}, {"on", false, true}, {"2", false, true}, {"1 ", false, true},
+		} {
+			c, err := loadConfig(nil, envMap(map[string]string{key: tt.val}))
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), key) {
+					t.Errorf("%s=%q: err = %v, want error naming the variable", key, tt.val, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s=%q: %v", key, tt.val, err)
+				continue
+			}
+			got := map[string]bool{
+				"STACKBRIDGE_ALLOW_NO_AUTH": c.AllowNoAuth, "STACKBRIDGE_COOKIE_SECURE": c.CookieSecure,
+				"STACKBRIDGE_DEMO": c.Demo, "STACKBRIDGE_FAULT_INJECTION": c.FaultInjection,
+			}[key]
+			if got != tt.want {
+				t.Errorf("%s=%q: got %v, want %v", key, tt.val, got, tt.want)
+			}
+		}
+	}
+}
+
+func TestLoadConfigLLMFaultNeedsGate(t *testing.T) {
+	for name, tt := range map[string]struct {
+		env     map[string]string
+		wantErr bool
+	}{
+		"ungated":         {map[string]string{"STACKBRIDGE_LLM_FAULT": "error"}, true},
+		"fault injection": {map[string]string{"STACKBRIDGE_LLM_FAULT": "error", "STACKBRIDGE_FAULT_INJECTION": "1"}, false},
+		"demo":            {map[string]string{"STACKBRIDGE_LLM_FAULT": "timeout", "STACKBRIDGE_DEMO": "true"}, false},
+		"no fault":        {map[string]string{}, false},
+	} {
+		_, err := loadConfig(nil, envMap(tt.env))
+		if (err != nil) != tt.wantErr {
+			t.Errorf("%s: err = %v, wantErr %v", name, err, tt.wantErr)
+		}
+		if tt.wantErr && (err == nil || !strings.Contains(err.Error(), "STACKBRIDGE_LLM_FAULT requires STACKBRIDGE_FAULT_INJECTION=1 or STACKBRIDGE_DEMO=1")) {
+			t.Errorf("%s: message = %v", name, err)
+		}
+	}
+}
+
+func TestServerWriteTimeout(t *testing.T) {
+	for _, tt := range []struct{ topics, deadline, want time.Duration }{
+		{60 * time.Second, 60 * time.Second, 150 * time.Second},
+		{5 * time.Second, 5 * time.Second, 120 * time.Second},
+		{0, 0, 120 * time.Second},
+		{5 * time.Minute, 5 * time.Minute, 10*time.Minute + 30*time.Second},
+	} {
+		if got := serverWriteTimeout(tt.topics, tt.deadline); got != tt.want {
+			t.Errorf("serverWriteTimeout(%v, %v) = %v, want %v", tt.topics, tt.deadline, got, tt.want)
+		}
+	}
+}
+
+func TestWarnPlainHTTP(t *testing.T) {
+	for _, tt := range []struct {
+		addr, password string
+		secure, want   bool
+	}{
+		{":8080", "pw", false, true},
+		{"0.0.0.0:8080", "pw", false, true},
+		{"192.168.1.5:8080", "pw", false, true},
+		{"127.0.0.1:8080", "pw", false, false},
+		{"localhost:8080", "pw", false, false},
+		{"[::1]:8080", "pw", false, false},
+		{":8080", "pw", true, false},
+		{":8080", "", false, false},
+	} {
+		if got := warnPlainHTTP(tt.addr, tt.password, tt.secure); got != tt.want {
+			t.Errorf("warnPlainHTTP(%q, %q, %v) = %v, want %v", tt.addr, tt.password, tt.secure, got, tt.want)
+		}
+	}
+}

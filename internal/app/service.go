@@ -34,6 +34,9 @@ type Service struct {
 	Now func() time.Time
 	// Demo enables the simulated clock offset; without it the offset is ignored.
 	Demo bool
+	// TopicsBudget bounds one round of AI topic generation; cmd sets it to the
+	// AI deadline. 0 falls back to topicsTimeout.
+	TopicsBudget time.Duration
 	// topicsTimeout bounds one round of AI topic generation; 0 means
 	// defaultTopicsTimeout.
 	topicsTimeout time.Duration
@@ -397,6 +400,9 @@ func (s *Service) generateTopics(ctx context.Context, gaps []gap.Gap, stored map
 		}
 	}
 	timeout := s.topicsTimeout
+	if s.TopicsBudget > 0 {
+		timeout = s.TopicsBudget
+	}
 	if timeout <= 0 {
 		timeout = defaultTopicsTimeout
 	}

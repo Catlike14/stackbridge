@@ -823,3 +823,23 @@ func TestRegenerateBoundsTopicGeneration(t *testing.T) {
 		t.Fatalf("gen = %v, generic = %v", gen, generic)
 	}
 }
+
+func TestRegenerateHonoursTopicsBudget(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	s.Advisor.Chain.Providers = []agent.Completer{blockingAI{}}
+	s.Advisor.Chain.AttemptTimeout = 30 * time.Second
+	s.Advisor.Chain.Deadline = 30 * time.Second
+	s.TopicsBudget = 100 * time.Millisecond
+	id := mustCreate(t, s, phpDev())
+	if err := s.AddGap(ctx, id, skRedis, profile.Advanced); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := s.Regenerate(ctx, id, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("Regenerate took %v", time.Since(start))
+	}
+}

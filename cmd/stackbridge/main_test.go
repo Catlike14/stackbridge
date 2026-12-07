@@ -142,3 +142,19 @@ func TestRunRejectsUnknownArgument(t *testing.T) {
 		t.Errorf("err = %v, want unknown command error", err)
 	}
 }
+
+func TestHelpListsSubcommands(t *testing.T) {
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"-h"}, noEnv, &out); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	last := -1
+	for _, w := range []string{"serve", "backup", "version", "healthcheck", "-addr"} {
+		i := strings.Index(s, w)
+		if i < 0 || i < last {
+			t.Fatalf("%q missing or out of order in:\n%s", w, s)
+		}
+		last = i
+	}
+}
