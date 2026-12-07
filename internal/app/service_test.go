@@ -388,3 +388,38 @@ func TestReadMethods(t *testing.T) {
 		t.Errorf("Step without path err = %v", err)
 	}
 }
+
+func TestAdvanceDayMissedDays(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	s.Now = nil // the store stamps paths with the real clock
+	id := mustCreate(t, s, phpDev())
+	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Regenerate(ctx, id, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Dashboard(ctx, id)
+	if err != nil || d.Path.PlannedFinish.IsZero() || len(d.Plan.Today.Items) == 0 {
+		t.Fatalf("dashboard = %+v, %v", d.Plan, err)
+	}
+	for _, days := range []int{0, 8, -1} {
+		if err := s.AdvanceDay(ctx, days); !errors.Is(err, profile.ErrInvalid) {
+			t.Errorf("AdvanceDay(%d) = %v, want ErrInvalid", days, err)
+		}
+	}
+	if err := s.AdvanceDay(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.Dashboard(ctx, id)
+	if err != nil || d.Plan.MissedDays != 1 || d.ClockOffset != 2 {
+		t.Fatalf("after +2: missed %d offset %d, %v", d.Plan.MissedDays, d.ClockOffset, err)
+	}
+	if err := s.ResetClock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = s.Dashboard(ctx, id); d.Plan.MissedDays != 0 || d.ClockOffset != 0 {
+		t.Errorf("after reset: missed %d offset %d", d.Plan.MissedDays, d.ClockOffset)
+	}
+}

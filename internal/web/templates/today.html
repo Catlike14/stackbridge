@@ -1,0 +1,20 @@
+{{define "today"}}<div class="today" id="today">
+  <div class="today-head">
+    <h3>Today · {{.Plan.Today.Minutes}} min</h3>
+    <span class="muted">{{dayMonth .Today}}</span>
+    <span class="spacer"></span>
+    <span class="finish">Finish ≈ <strong>{{dayMonth .Plan.Finish}}</strong></span>
+  </div>
+  {{if .Plan.Today.Items}}
+  <ul class="today-items">{{range .Plan.Today.Items}}
+    <li><span class="title">{{.Title}}</span>{{if gt .Parts 1}} <span class="badge muted">part {{.Part}}/{{.Parts}}</span>{{end}}<span class="mins">{{.Minutes}} min</span></li>{{end}}
+  </ul>
+  {{else}}<p class="muted">Nothing left to do today. Nice work.</p>{{end}}
+  {{if gt .Plan.MissedDays 0}}<p class="missed">You missed {{.Plan.MissedDays}} {{plural .Plan.MissedDays "day" "days"}} — the plan moved by {{.Plan.SlipDays}} {{plural .Plan.SlipDays "day" "days"}}, nothing was lost.</p>{{end}}
+  {{if .Demo}}<div class="demo-clock">
+    <span class="muted">Demo clock</span>
+    <button class="btn ghost small" type="button" hx-post="/demo/advance?days=1&profile={{.Profile.ID}}">Next day</button>
+    <button class="btn ghost small" type="button" hx-post="/demo/advance?days=2&profile={{.Profile.ID}}">Skip a day</button>
+    {{if gt .ClockOffset 0}}<button class="btn ghost small" type="button" hx-post="/demo/reset?profile={{.Profile.ID}}">Reset clock</button>{{end}}
+  </div>{{end}}
+</div>{{end}}

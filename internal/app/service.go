@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/Catlike14/stackbridge/internal/advisor"
@@ -45,7 +46,19 @@ type Dashboard struct {
 	Saved        int
 	// Diff is the change against the previous version; nil for version 1.
 	Diff *path.Diff
+	// Plan is the daily schedule of the open steps, starting today.
+	Plan path.Plan
+	// ClockOffset is the demo clock offset in days (0 in normal use).
+	ClockOffset int
+	// Today is the (possibly simulated) current time.
+	Today time.Time
 }
+
+// clockOffsetKey is the setting holding the demo clock offset in days.
+const clockOffsetKey = "clock_offset_days"
+
+// maxAdvance is the largest step of AdvanceDay.
+const maxAdvance = 7
 
 // Regenerated is the outcome of building or reordering a path.
 type Regenerated struct {
@@ -56,11 +69,46 @@ type Regenerated struct {
 	Fallback string
 }
 
-func (s *Service) now() time.Time {
-	if s.Now != nil {
-		return s.Now()
+// ClockOffset returns the demo clock offset in days (0 when unset or invalid).
+func (s *Service) ClockOffset(ctx context.Context) int {
+	v, err := s.Store.Setting(ctx, clockOffsetKey)
+	if err != nil || v == "" {
+		return 0
 	}
-	return time.Now()
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// now is the injectable base clock moved forward by the demo clock offset.
+func (s *Service) now(ctx context.Context) time.Time {
+	t := time.Now()
+	if s.Now != nil {
+		t = s.Now()
+	}
+	return t.AddDate(0, 0, s.ClockOffset(ctx))
+}
+
+// AdvanceDay moves the demo clock forward by days (1..7).
+func (s *Service) AdvanceDay(ctx context.Context, days int) error {
+	if days < 1 || days > maxAdvance {
+		return fmt.Errorf("%w: days must be between 1 and %d", profile.ErrInvalid, maxAdvance)
+	}
+	off := s.ClockOffset(ctx) + days
+	if err := s.Store.SetSetting(ctx, clockOffsetKey, strconv.Itoa(off)); err != nil {
+		return fmt.Errorf("advancing clock: %w", err)
+	}
+	return nil
+}
+
+// ResetClock sets the demo clock offset back to 0.
+func (s *Service) ResetClock(ctx context.Context) error {
+	if err := s.Store.SetSetting(ctx, clockOffsetKey, "0"); err != nil {
+		return fmt.Errorf("resetting clock: %w", err)
+	}
+	return nil
 }
 
 // CreateProfile validates and stores a new profile and returns its id.
@@ -224,6 +272,8 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 		source = "ai"
 	}
 	np := path.Path{ProfileID: id, Source: source, Provider: out.Provider, Steps: path.Apply(steps, adj)}
+	now := s.now(ctx)
+	np.PlannedFinish = path.Schedule(np.Steps, p.DailyMinutes, now, now, time.Time{}).Finish
 	if err := s.Store.SavePath(ctx, &np, baseVersion); err != nil {
 		return Regenerated{}, fmt.Errorf("saving path: %w", err)
 	}
@@ -249,7 +299,15 @@ func (s *Service) AcceptOrder(ctx context.Context, id int64, baseVersion int, or
 	if err != nil {
 		return Regenerated{}, fmt.Errorf("reordering path: %w", err)
 	}
-	np := path.Path{ProfileID: id, Source: latest.Source, Provider: latest.Provider, Steps: steps}
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return Regenerated{}, fmt.Errorf("loading profile: %w", err)
+	}
+	now := s.now(ctx)
+	np := path.Path{
+		ProfileID: id, Source: latest.Source, Provider: latest.Provider, Steps: steps,
+		PlannedFinish: path.Schedule(steps, p.DailyMinutes, now, now, time.Time{}).Finish,
+	}
 	if err := s.Store.SavePath(ctx, &np, baseVersion); err != nil {
 		return Regenerated{}, fmt.Errorf("saving path: %w", err)
 	}
@@ -284,7 +342,7 @@ func (s *Service) SetStepStatus(ctx context.Context, id int64, key string, st pa
 	}
 	c := path.Completion{Key: key, Status: st}
 	if st != path.Todo {
-		c.At = s.now()
+		c.At = s.now(ctx)
 	}
 	if err := s.Store.SetCompletion(ctx, id, c); err != nil {
 		return fmt.Errorf("setting step status: %w", err)
@@ -302,7 +360,7 @@ func (s *Service) Dashboard(ctx context.Context, id int64) (Dashboard, error) {
 	if err != nil {
 		return Dashboard{}, err
 	}
-	d := Dashboard{Profile: p, Requirements: reqs, Gaps: gaps}
+	d := Dashboard{Profile: p, Requirements: reqs, Gaps: gaps, Today: s.now(ctx), ClockOffset: s.ClockOffset(ctx)}
 	latest, err := s.Store.LatestPath(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return d, nil
@@ -313,6 +371,17 @@ func (s *Service) Dashboard(ctx context.Context, id int64) (Dashboard, error) {
 	d.Path, d.HasPath = latest, true
 	d.Next, d.HasNext = path.Next(latest.Steps)
 	d.Remaining, d.Planned, d.Saved = path.Totals(latest.Steps)
+	cs, err := s.Store.Completions(ctx, id)
+	if err != nil {
+		return Dashboard{}, fmt.Errorf("loading completions: %w", err)
+	}
+	lastActive := latest.CreatedAt
+	for _, c := range cs {
+		if c.At.After(lastActive) {
+			lastActive = c.At
+		}
+	}
+	d.Plan = path.Schedule(latest.Steps, p.DailyMinutes, lastActive, d.Today, latest.PlannedFinish)
 	if latest.Version > 1 {
 		prev, err := s.Store.PathVersion(ctx, id, latest.Version-1)
 		if err != nil {

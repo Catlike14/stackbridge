@@ -49,6 +49,10 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
 	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)
 	mux.HandleFunc("GET /profiles/{id}/steps/{key}/coach", s.coachPage)
+	if s.demo {
+		mux.HandleFunc("POST /demo/advance", s.demoAdvance)
+		mux.HandleFunc("POST /demo/reset", s.demoReset)
+	}
 	mux.HandleFunc("GET /agent", s.agentPage)
 	mux.HandleFunc("POST /agent/fault", s.faultPage)
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))

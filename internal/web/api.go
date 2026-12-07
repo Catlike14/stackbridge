@@ -140,6 +140,33 @@ type pathResponse struct {
 	Totals totalsDTO `json:"totals"`
 	Next   string    `json:"next_step,omitempty"`
 	Diff   *diffDTO  `json:"diff,omitempty"`
+	Plan   planDTO   `json:"plan"`
+}
+
+type sessionItemDTO struct {
+	Key     string `json:"key"`
+	Title   string `json:"title"`
+	Minutes int    `json:"minutes"`
+	Part    int    `json:"part"`
+	Parts   int    `json:"parts"`
+}
+
+type planDTO struct {
+	Today      []sessionItemDTO `json:"today"`
+	Finish     string           `json:"finish"`
+	MissedDays int              `json:"missed_days"`
+	SlipDays   int              `json:"slip_days"`
+}
+
+func toPlanDTO(p path.Plan) planDTO {
+	out := planDTO{
+		Today:  make([]sessionItemDTO, 0, len(p.Today.Items)),
+		Finish: p.Finish.Format("2006-01-02"), MissedDays: p.MissedDays, SlipDays: p.SlipDays,
+	}
+	for _, it := range p.Today.Items {
+		out.Today = append(out.Today, sessionItemDTO{Key: it.Key, Title: it.Title, Minutes: it.Minutes, Part: it.Part, Parts: it.Parts})
+	}
+	return out
 }
 
 type regenerateRequest struct {
@@ -417,6 +444,7 @@ func (s *server) apiPath(w http.ResponseWriter, r *http.Request) {
 	out := pathResponse{
 		pathDTO: toPathDTO(d.Path),
 		Totals:  totalsDTO{Remaining: d.Remaining, Planned: d.Planned, Saved: d.Saved},
+		Plan:    toPlanDTO(d.Plan),
 	}
 	if d.HasNext {
 		out.Next = d.Next.Key

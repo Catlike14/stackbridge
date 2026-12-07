@@ -1,34 +1,41 @@
-{{define "path"}}<section class="card" id="path">
-  <h2>Learning path {{if .HasPath}}<span class="badge muted">v{{.Path.Version}}</span> {{template "ai_badge" .Badge}}{{end}}</h2>
-  {{if .HasPath}}
-  <div class="totals"><span><strong>{{minutes .Remaining}}</strong> remaining</span><span><strong>{{minutes .Planned}}</strong> planned</span>{{if .Saved}}<span class="saved">saved {{.Saved}} min</span>{{end}}{{if not .Path.PlannedFinish.IsZero}}<span>finish ≈ {{.Path.PlannedFinish.Format "2 Jan"}}</span>{{end}}</div>
-  {{with .Diff}}{{if or .Added .Removed .Moved}}<div class="banner">Path v{{$.Path.Version}}: +{{len .Added}} added, −{{len .Removed}} removed, {{len .Moved}} moved. Your progress is kept.</div>{{end}}{{end}}
-  <ol class="steps">
-  {{range .Path.Steps}}
-    <li class="step {{.Status}}{{if and $.HasNext (eq .Key $.Next.Key)}} next{{end}}">
+{{define "step"}}<li class="step {{.Status}}{{if .IsNext}} next{{end}}">
       <div class="step-main">
-        {{if and $.HasNext (eq .Key $.Next.Key)}}<span class="badge accent">Next up</span>{{end}}
+        {{if .IsNext}}<span class="badge accent">Next up</span>{{end}}
         <span class="title {{if eq (printf "%s" .Mode) "skip"}}struck{{end}}">{{.Title}}</span>
         <span class="muted">{{skillName .SkillID}} · {{levelName .Level}}</span>
         {{if eq (printf "%s" .Mode) "shorten"}}<span class="badge warn">shorten</span>{{else if eq (printf "%s" .Mode) "skip"}}<span class="badge muted">skip</span>{{end}}
         <span class="mins">{{if eq (printf "%s" .Mode) "skip"}}<s>{{minutes .BaseMinutes}}</s>{{else}}{{minutes .Minutes}}{{end}}</span>
       </div>
-      {{if .Reason}}<div class="reason">{{.Reason}}{{if gt (saved .) 0}} — saved {{saved .}} min{{end}}</div>{{end}}
+      {{if .Reason}}<div class="reason">{{.Reason}}{{if gt (saved .Step) 0}} — saved {{saved .Step}} min{{end}}</div>{{end}}
       <div class="step-actions">
         {{if .Resource}}<a href="{{.Resource}}" target="_blank" rel="noopener">Resource ↗</a>{{end}}
-        <a href="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}/coach" hx-get="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}/coach" hx-target="#coach-{{.Key}}" hx-swap="innerHTML" hx-indicator="#ind-coach-{{.Key}}" hx-disabled-elt="this">Coach me</a>
+        <a href="/profiles/{{.PID}}/steps/{{pathEscape .Key}}/coach" hx-get="/profiles/{{.PID}}/steps/{{pathEscape .Key}}/coach" hx-target="#coach-{{.Key}}" hx-swap="innerHTML" hx-indicator="#ind-coach-{{.Key}}" hx-disabled-elt="this">Coach me</a>
         <span class="spinner htmx-indicator" id="ind-coach-{{.Key}}"><i></i>Asking the AI…</span>
         <span class="spacer"></span>
         {{if eq (printf "%s" .Status) "todo"}}
-        <form class="inline" hx-post="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" action="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="done"><button class="btn primary small" type="submit">Done</button></form>
-        <form class="inline" hx-post="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" action="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="skipped"><button class="btn ghost small" type="submit">Skip</button></form>
+        <form class="inline" hx-post="/profiles/{{.PID}}/steps/{{pathEscape .Key}}" action="/profiles/{{.PID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="done"><button class="btn primary small" type="submit">Done</button></form>
+        <form class="inline" hx-post="/profiles/{{.PID}}/steps/{{pathEscape .Key}}" action="/profiles/{{.PID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="skipped"><button class="btn ghost small" type="submit">Skip</button></form>
         {{else}}
-        <form class="inline" hx-post="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" action="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="todo"><button class="btn ghost small" type="submit">Undo</button></form>
+        <form class="inline" hx-post="/profiles/{{.PID}}/steps/{{pathEscape .Key}}" action="/profiles/{{.PID}}/steps/{{pathEscape .Key}}" method="post"><input type="hidden" name="status" value="todo"><button class="btn ghost small" type="submit">Undo</button></form>
         {{end}}
       </div>
       <div id="coach-{{.Key}}"></div>
-    </li>
+    </li>{{end}}
+{{define "path"}}<section class="card" id="path">
+  <h2>Learning path {{if .HasPath}}<span class="badge muted">v{{.Path.Version}}</span> {{template "ai_badge" .Badge}}{{end}}</h2>
+  {{if .HasPath}}
+  {{template "today" .}}
+  <div class="totals"><span><strong>{{minutes .Remaining}}</strong> remaining</span><span><strong>{{minutes .Planned}}</strong> planned</span>{{if .Saved}}<span class="saved">saved {{.Saved}} min</span>{{end}}</div>
+  {{with .Diff}}{{if or .Added .Removed .Moved}}<div class="banner">Path v{{$.Path.Version}}: +{{len .Added}} added, −{{len .Removed}} removed, {{len .Moved}} moved. Your progress is kept.</div>{{end}}{{end}}
+  {{$done := counts .Path.Steps}}
+  {{if or (index $done 0) (index $done 1)}}
+  <details class="closed"><summary>✓ {{index $done 0}} done · {{index $done 1}} skipped</summary>
+  <ol class="steps">{{range .Path.Steps}}{{if ne (printf "%s" .Status) "todo"}}
+    {{template "step" (stepCtx $ .)}}{{end}}{{end}}
+  </ol></details>
   {{end}}
+  <ol class="steps">{{range .Path.Steps}}{{if eq (printf "%s" .Status) "todo"}}
+    {{template "step" (stepCtx $ .)}}{{end}}{{end}}
   </ol>
   {{else}}<p class="muted">No learning path yet. Generate one from your gaps.</p>{{end}}
   <div class="actions">

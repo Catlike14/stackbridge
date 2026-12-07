@@ -28,6 +28,8 @@ var levels = []profile.Level{profile.Novice, profile.Beginner, profile.Intermedi
 type base struct {
 	Title string
 	Demo  bool
+	// Simulated is the demo clock date ("Mon 9 Dec") when it runs ahead.
+	Simulated string
 }
 
 type profilesView struct {
@@ -130,8 +132,14 @@ func (s *server) draw(w http.ResponseWriter, r *http.Request, status int, name s
 	}
 }
 
+// profileID reads the profile id from the path, or from the "profile" query
+// parameter on routes without {id}.
 func profileID(r *http.Request) (int64, error) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	raw := r.PathValue("id")
+	if raw == "" {
+		raw = r.URL.Query().Get("profile")
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id <= 0 {
 		return 0, fmt.Errorf("%w: bad profile id", store.ErrNotFound)
 	}
@@ -193,10 +201,36 @@ func (s *server) dashView(ctx context.Context, id int64) (dashView, error) {
 	if err != nil {
 		return dashView{}, err
 	}
-	return dashView{
+	v := dashView{
 		base: s.base(d.Profile.Name), Dashboard: d, Goals: s.svc.Catalog.Goals(),
 		Skills: s.svc.Graph.All(), Levels: levels,
-	}, nil
+	}
+	if s.demo && d.ClockOffset > 0 {
+		v.Simulated = d.Today.Format("Mon 2 Jan")
+	}
+	return v, nil
+}
+
+// demoClock handles the demo clock buttons: act changes the clock, then the
+// dashboard of the "profile" query parameter is shown again.
+func (s *server) demoClock(act func(ctx context.Context, r *http.Request) error) http.HandlerFunc {
+	return s.mutate(func(ctx context.Context, _ int64, r *http.Request) (outcome, error) {
+		return outcome{}, act(ctx, r)
+	})
+}
+
+func (s *server) demoAdvance(w http.ResponseWriter, r *http.Request) {
+	s.demoClock(func(ctx context.Context, r *http.Request) error {
+		days, err := strconv.Atoi(r.URL.Query().Get("days"))
+		if err != nil {
+			return invalid("days must be a number")
+		}
+		return s.svc.AdvanceDay(ctx, days)
+	})(w, r)
+}
+
+func (s *server) demoReset(w http.ResponseWriter, r *http.Request) {
+	s.demoClock(func(ctx context.Context, _ *http.Request) error { return s.svc.ResetClock(ctx) })(w, r)
 }
 
 func (s *server) profilesPage(w http.ResponseWriter, r *http.Request) {

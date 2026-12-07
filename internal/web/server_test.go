@@ -28,12 +28,18 @@ const skPHP = 1
 var keyRE = regexp.MustCompile(`"key":"([^"]+)"`)
 
 // fakeAI shortens the first open step on "transfer" and is unavailable otherwise.
-type fakeAI struct{}
+type fakeAI struct {
+	// answers holds canned replies for the other features.
+	answers map[string]string
+}
 
-func (fakeAI) Name() string { return "fake" }
+func (*fakeAI) Name() string { return "fake" }
 
-func (fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+func (f *fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
 	if req.Feature != "transfer" {
+		if a, ok := f.answers[req.Feature]; ok {
+			return json.RawMessage(a), nil
+		}
 		return nil, agent.ErrUnavailable
 	}
 	m := keyRE.FindStringSubmatch(req.Prompt)
@@ -48,6 +54,7 @@ type fixture struct {
 	h      http.Handler
 	svc    *app.Service
 	faults *agent.FaultSwitch
+	ai     *fakeAI
 }
 
 func newFixture(t *testing.T, demo bool) *fixture {
@@ -66,8 +73,9 @@ func newFixture(t *testing.T, demo bool) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	ai := &fakeAI{}
 	chain := &agent.Chain{
-		Providers:      []agent.Completer{fakeAI{}},
+		Providers:      []agent.Completer{ai},
 		AttemptTimeout: time.Second,
 		Deadline:       2 * time.Second,
 		Recorder:       st,
@@ -78,7 +86,7 @@ func newFixture(t *testing.T, demo bool) *fixture {
 	}
 	faults := &agent.FaultSwitch{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &fixture{h: NewServer(svc, faults, demo, log), svc: svc, faults: faults}
+	return &fixture{h: NewServer(svc, faults, demo, log), svc: svc, faults: faults, ai: ai}
 }
 
 func (f *fixture) do(method, target, body string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -429,4 +437,87 @@ func firstStepKey(t *testing.T, f *fixture, id int64) string {
 		t.Fatalf("dashboard: %v", err)
 	}
 	return d.Path.Steps[0].Key
+}
+
+func TestDashboardShowsTodayCard(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	for _, want := range []string{"Today", "min</span>", "Finish"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("dashboard lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "Next day") {
+		t.Error("demo buttons shown with demo=false")
+	}
+}
+
+func TestDemoRoutesOnlyInDemo(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	for _, target := range []string{"/demo/advance?days=1", "/demo/reset"} {
+		if rec := f.do("POST", target, "", nil); rec.Code != 404 && rec.Code != 405 {
+			t.Errorf("POST %s with demo=false = %d, want 404", target, rec.Code)
+		}
+	}
+	_ = id
+
+	d := newFixture(t, true)
+	id = d.seed(t)
+	hx := map[string]string{"HX-Request": "true"}
+	rec := d.do("POST", "/demo/advance?days=2&profile="+itoa(id), "", hx)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "You missed 1 day") {
+		t.Fatalf("advance 2 = %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "Reset clock") {
+		t.Error("no reset button")
+	}
+	rec = d.do("POST", "/demo/reset?profile="+itoa(id), "", hx)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "You missed") {
+		t.Fatalf("reset = %d", rec.Code)
+	}
+	if rec := d.do("POST", "/demo/advance?days=9&profile="+itoa(id), "", hx); !strings.Contains(rec.Body.String(), "notice") {
+		t.Errorf("days=9 should answer a notice, got %d", rec.Code)
+	}
+}
+
+func TestAPIPathHasPlan(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	rec := f.do("GET", "/api/v1/profiles/"+itoa(id)+"/path", "", nil)
+	var out struct {
+		Plan struct {
+			Today      []map[string]any `json:"today"`
+			Finish     string           `json:"finish"`
+			MissedDays *int             `json:"missed_days"`
+			SlipDays   *int             `json:"slip_days"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Plan.Today) == 0 || out.Plan.Finish == "" || out.Plan.MissedDays == nil || out.Plan.SlipDays == nil {
+		t.Errorf("plan = %+v", out.Plan)
+	}
+}
+
+func TestLevelNone(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	if strings.Contains(b, "Unknown") {
+		t.Error("level 0 rendered as Unknown")
+	}
+}
+
+func TestDoneStepsCollapsed(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	key := firstStepKey(t, f, id)
+	f.do("POST", idPath(id, "/steps/"+key), "status=done", nil)
+	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	if !strings.Contains(b, "✓ 1 done · 0 skipped") || !strings.Contains(b, "<details") {
+		t.Error("done steps not collapsed into a summary")
+	}
 }

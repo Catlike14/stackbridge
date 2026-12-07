@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Catlike14/stackbridge/internal/app"
 	"github.com/Catlike14/stackbridge/internal/path"
@@ -41,8 +42,19 @@ type renderer struct {
 
 func newRenderer(svc *app.Service) (*renderer, error) {
 	funcs := template.FuncMap{
-		"levelName": func(l profile.Level) string { return l.String() },
-		"minutes":   minutes,
+		"levelName": func(l profile.Level) string {
+			if l == 0 {
+				return "None"
+			}
+			return l.String()
+		},
+		"dayMonth": func(t time.Time) string { return t.Format("Mon 2 Jan") },
+		"counts":   stepCounts,
+		"stepCtx": func(v dashView, st path.Step) stepView {
+			return stepView{Step: st, PID: v.Profile.ID, IsNext: v.HasNext && v.Next.Key == st.Key}
+		},
+		"plural":  plural,
+		"minutes": minutes,
 		"skillName": func(id int) string {
 			if s, ok := svc.Graph.Skill(id); ok {
 				return s.Name
@@ -52,7 +64,7 @@ func newRenderer(svc *app.Service) (*renderer, error) {
 		"pathEscape": url.PathEscape,
 		"saved":      func(st path.Step) int { return st.BaseMinutes - st.Minutes },
 	}
-	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "debate.html", "coach.html", "agent_log.html", "notice.html"}
+	partialFiles := []string{"layout.html", "dash.html", "gaps.html", "path.html", "ai_badge.html", "today.html", "debate.html", "coach.html", "agent_log.html", "notice.html"}
 	base := template.New("").Funcs(funcs)
 	for _, f := range partialFiles {
 		if _, err := base.ParseFS(templateFS, "templates/"+f); err != nil {
@@ -156,4 +168,33 @@ func userMessage(err error) string {
 		return msg
 	}
 	return err.Error()
+}
+
+// stepCounts returns how many steps are done and skipped.
+func stepCounts(steps []path.Step) [2]int {
+	var c [2]int
+	for _, st := range steps {
+		switch st.Status {
+		case path.Done:
+			c[0]++
+		case path.Skipped:
+			c[1]++
+		}
+	}
+	return c
+}
+
+// plural returns "day" or "days" for n.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// stepView is a step with what its row needs from the dashboard.
+type stepView struct {
+	path.Step
+	PID    int64
+	IsNext bool
 }

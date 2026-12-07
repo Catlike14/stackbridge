@@ -14,7 +14,7 @@
     <nav><a href="/">Profiles</a><a href="/agent">Agent log</a></nav>
   </div>
 </header>
-{{if .Demo}}<div class="demo-banner">Demo mode — seeded data and fault injection are enabled.</div>{{end}}
+{{if .Demo}}<div class="demo-banner">Demo mode — seeded data and fault injection are enabled.{{if .Simulated}} Simulated date: <strong>{{.Simulated}}</strong>.{{end}}</div>{{end}}
 <main class="wrap">
 <div id="notice" role="status"></div>
 {{template "content" .}}
