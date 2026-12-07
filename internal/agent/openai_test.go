@@ -26,6 +26,7 @@ func TestOpenAIAPI(t *testing.T) {
 		permanent bool
 		wantOut   string
 		noKeyLeak bool
+		wantMsg   string
 	}{
 		{
 			name: "ok", apiKey: key, wantOut: `{"a":1}`,
@@ -72,7 +73,7 @@ func TestOpenAIAPI(t *testing.T) {
 		{
 			name: "feature is sanitized", feature: "my feature/v2", wantOut: `{"a":1}`,
 			handler: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
-				if !strings.Contains(readAll(r), `"name":"my_feature_v2"`) {
+				if !strings.Contains(string(mustReadAll(t, r)), `"name":"my_feature_v2"`) {
 					t.Error("name not sanitized")
 				}
 				_, _ = w.Write([]byte(okBody))
@@ -122,6 +123,58 @@ func TestOpenAIAPI(t *testing.T) {
 			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) },
 		},
 		{
+			name: "fenced json", wantOut: `{"a":1}`,
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"```json\\n{\\\"a\\\":1}\\n```\\n\"}}]}"))
+			},
+		},
+		{
+			name: "bare fence and spaces", wantOut: `{"a":1}`,
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"  ```\\n{\\\"a\\\":1}```  \"}}]}"))
+			},
+		},
+		{
+			name: "null content", wantErr: []error{ErrInvalidOutput},
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":null}}]}`))
+			},
+		},
+		{
+			name: "non-string content", wantErr: []error{ErrInvalidOutput},
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":[{"type":"text"}]}}]}`))
+			},
+		},
+		{
+			name: "422 is permanent", wantErr: []error{ErrUnavailable, ErrPermanent},
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(422) },
+		},
+		{
+			name: "408 is retryable", wantErr: []error{ErrUnavailable},
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(408) },
+		},
+		{
+			name: "409 is retryable", wantErr: []error{ErrUnavailable},
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(409) },
+		},
+		{
+			name: "error message shown and key redacted", apiKey: key, wantErr: []error{ErrUnavailable, ErrPermanent}, noKeyLeak: true,
+			wantMsg: `rejected the request: model "x" not found`,
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(404)
+				_, _ = w.Write([]byte(`{"error":{"message":"model \"x\" not found"}}`))
+			},
+		},
+		{
+			name: "raw text message with key and bearer", apiKey: key, wantErr: []error{ErrUnavailable, ErrPermanent}, noKeyLeak: true,
+			wantMsg: "[redacted]",
+			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte("bad\nkey " + key + " Bearer abc123 " + strings.Repeat("z", 300)))
+			},
+		},
+		{
 			name: "2 MiB body", wantErr: []error{ErrInvalidOutput},
 			handler: func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + strings.Repeat("x", 2<<20) + `"}}]}`))
@@ -160,6 +213,12 @@ func TestOpenAIAPI(t *testing.T) {
 			if !contains(tt.wantErr, ErrPermanent) && errors.Is(err, ErrPermanent) {
 				t.Errorf("err = %v, must not be permanent", err)
 			}
+			if tt.wantMsg != "" && !strings.Contains(err.Error(), tt.wantMsg) {
+				t.Errorf("err = %v, want message %q", err, tt.wantMsg)
+			}
+			if len(err.Error()) > 400 || strings.Contains(err.Error(), "abc123") || strings.Contains(err.Error(), "\n") {
+				t.Errorf("error not short, one line and clean: %q", err)
+			}
 			if tt.noKeyLeak && strings.Contains(err.Error(), key) {
 				t.Errorf("error leaks the key: %v", err)
 			}
@@ -189,6 +248,31 @@ func TestOpenAIAPIUnreachableAndTimeout(t *testing.T) {
 	}
 }
 
+func TestOpenAIAPICancelAndBadRequest(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer slow.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(30*time.Millisecond, cancel)
+	_, err := NewOpenAIAPI(slow.URL, "m", "").Complete(ctx, Request{Feature: "f", Schema: json.RawMessage(`{}`)})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrTimeout) {
+		t.Errorf("cancel err = %v", err)
+	}
+
+	for name, schema := range map[string]json.RawMessage{"nil": nil, "invalid": json.RawMessage(`{`)} {
+		_, err := NewOpenAIAPI("http://127.0.0.1:1", "m", "").Complete(context.Background(), Request{Feature: "f", Schema: schema})
+		if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrPermanent) || !strings.Contains(err.Error(), "invalid request schema") {
+			t.Errorf("%s schema err = %v", name, err)
+		}
+	}
+	_, err = NewOpenAIAPI("http://bad host/", "m", "").Complete(context.Background(), Request{Feature: "f", Schema: json.RawMessage(`{}`)})
+	if !errors.Is(err, ErrPermanent) || !strings.Contains(err.Error(), "invalid base URL") {
+		t.Errorf("base URL err = %v", err)
+	}
+}
+
 func TestOpenAIAPIDefaults(t *testing.T) {
 	p := NewOpenAIAPI("", "", "")
 	if p.BaseURL != "https://api.openai.com/v1" || p.Model != "gpt-5.4-mini" || p.Name() != "openai" {
@@ -196,16 +280,13 @@ func TestOpenAIAPIDefaults(t *testing.T) {
 	}
 }
 
-func readAll(r *http.Request) string {
-	var sb strings.Builder
-	buf := make([]byte, 4096)
-	for {
-		n, err := r.Body.Read(buf)
-		sb.Write(buf[:n])
-		if err != nil {
-			return sb.String()
-		}
+func mustReadAll(t *testing.T, r *http.Request) []byte {
+	t.Helper()
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return b
 }
 
 func contains(errs []error, target error) bool {

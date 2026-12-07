@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -82,6 +83,9 @@ type openAIResponse struct {
 
 // Complete implements Completer.
 func (o *OpenAIAPI) Complete(ctx context.Context, req Request) (Completion, error) {
+	if !json.Valid(req.Schema) {
+		return Completion{}, fmt.Errorf("openai: invalid request schema: %w: %w", ErrUnavailable, ErrPermanent)
+	}
 	name := openAINameRe.ReplaceAllString(req.Feature, "_")
 	if len(name) > 64 {
 		name = name[:64]
@@ -95,13 +99,13 @@ func (o *OpenAIAPI) Complete(ctx context.Context, req Request) (Completion, erro
 	body.ResponseFormat.JSONSchema = openAIJSONSchema{Name: name, Strict: true, Schema: req.Schema}
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return Completion{}, fmt.Errorf("openai: encoding request: %w", ErrInvalidOutput)
+		return Completion{}, fmt.Errorf("openai: invalid request schema: %w: %w", ErrUnavailable, ErrPermanent)
 	}
 
 	url := strings.TrimRight(o.BaseURL, "/") + "/chat/completions"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
-		return Completion{}, fmt.Errorf("openai: AI provider request is invalid: %w: %w", ErrUnavailable, ErrPermanent)
+		return Completion{}, fmt.Errorf("openai: invalid base URL: %w: %w", ErrUnavailable, ErrPermanent)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if o.APIKey != "" {
@@ -114,7 +118,7 @@ func (o *OpenAIAPI) Complete(ctx context.Context, req Request) (Completion, erro
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		if ctx.Err() != nil {
-			return Completion{}, fmt.Errorf("openai: %w", ErrTimeout)
+			return Completion{}, openAICtxError(ctx)
 		}
 		// The transport error can echo the URL but never the key or body.
 		return Completion{}, fmt.Errorf("openai: AI provider unreachable: %w", ErrUnavailable)
@@ -122,12 +126,13 @@ func (o *OpenAIAPI) Complete(ctx context.Context, req Request) (Completion, erro
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return Completion{}, openAIStatusError(resp.StatusCode)
+		msg := openAIErrorMessage(resp.Body, o.APIKey)
+		return Completion{}, openAIStatusError(resp.StatusCode, msg)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxOpenAIBody+1))
 	if err != nil {
 		if ctx.Err() != nil {
-			return Completion{}, fmt.Errorf("openai: %w", ErrTimeout)
+			return Completion{}, openAICtxError(ctx)
 		}
 		return Completion{}, fmt.Errorf("openai: AI provider unreachable: %w", ErrUnavailable)
 	}
@@ -149,7 +154,11 @@ func (o *OpenAIAPI) Complete(ctx context.Context, req Request) (Completion, erro
 		return Completion{}, fmt.Errorf("openai: finish reason %q: %w", c.FinishReason, ErrInvalidOutput)
 	}
 	var content string
-	if err := json.Unmarshal(c.Message.Content, &content); err != nil || !json.Valid([]byte(content)) {
+	if err := json.Unmarshal(c.Message.Content, &content); err != nil {
+		return Completion{}, fmt.Errorf("openai: content is not a string: %w", ErrInvalidOutput)
+	}
+	content = openAIStripFence(content)
+	if !json.Valid([]byte(content)) {
 		return Completion{}, fmt.Errorf("openai: content is not JSON: %w", ErrInvalidOutput)
 	}
 	return Completion{
@@ -158,17 +167,73 @@ func (o *OpenAIAPI) Complete(ctx context.Context, req Request) (Completion, erro
 	}, nil
 }
 
+// openAICtxError maps a finished context to an error: only a deadline is a
+// timeout; a cancellation stays visible as context.Canceled.
+func openAICtxError(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("openai: %w", ErrTimeout)
+	}
+	return fmt.Errorf("openai: %w", ctx.Err())
+}
+
+// openAIStripFence trims whitespace and a surrounding markdown code fence,
+// which some local models add despite the JSON schema.
+func openAIStripFence(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "```") {
+		s = strings.TrimPrefix(s, "```")
+		s = strings.TrimPrefix(s, "json")
+		s = strings.TrimSuffix(strings.TrimSpace(s), "```")
+		s = strings.TrimSpace(s)
+	}
+	return s
+}
+
+var openAIBearerRe = regexp.MustCompile(`(?i)bearer\s+\S+`)
+
+// openAIErrorMessage reads up to 4 KiB of an error body and returns a short
+// one-line message with the key and bearer tokens removed.
+func openAIErrorMessage(body io.Reader, key string) string {
+	raw, _ := io.ReadAll(io.LimitReader(body, 4<<10))
+	msg := strings.TrimSpace(string(raw))
+	var env struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &env) == nil && len(env.Error) > 0 {
+		var obj struct {
+			Message string `json:"message"`
+		}
+		var str string
+		if json.Unmarshal(env.Error, &obj) == nil && obj.Message != "" {
+			msg = obj.Message
+		} else if json.Unmarshal(env.Error, &str) == nil && str != "" {
+			msg = str
+		}
+	}
+	if key != "" {
+		msg = strings.ReplaceAll(msg, key, "[redacted]")
+	}
+	msg = openAIBearerRe.ReplaceAllString(msg, "[redacted]")
+	msg = strings.Join(strings.Fields(msg), " ")
+	if r := []rune(msg); len(r) > 120 {
+		msg = string(r[:120]) + "..."
+	}
+	return msg
+}
+
 // openAIStatusError maps an HTTP status to a user-facing error.
-func openAIStatusError(status int) error {
+func openAIStatusError(status int, detail string) error {
+	suffix := ""
+	if detail != "" {
+		suffix = ": " + detail
+	}
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return fmt.Errorf("openai: AI provider rejected the credentials (HTTP %d): %w: %w", status, ErrUnavailable, ErrPermanent)
-	case status == http.StatusBadRequest || status == http.StatusNotFound:
-		return fmt.Errorf("openai: AI provider rejected the request (HTTP %d): %w: %w", status, ErrUnavailable, ErrPermanent)
+		return fmt.Errorf("openai: AI provider rejected the credentials%s (HTTP %d): %w: %w", suffix, status, ErrUnavailable, ErrPermanent)
 	case status == http.StatusTooManyRequests:
-		return fmt.Errorf("openai: AI provider is busy (HTTP %d): %w", status, ErrUnavailable)
-	case status >= 500:
-		return fmt.Errorf("openai: AI provider failed (HTTP %d): %w", status, ErrUnavailable)
+		return fmt.Errorf("openai: AI provider is busy%s (HTTP %d): %w", suffix, status, ErrUnavailable)
+	case status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusConflict:
+		return fmt.Errorf("openai: AI provider rejected the request%s (HTTP %d): %w: %w", suffix, status, ErrUnavailable, ErrPermanent)
 	}
-	return fmt.Errorf("openai: AI provider failed (HTTP %d): %w", status, ErrUnavailable)
+	return fmt.Errorf("openai: AI provider failed%s (HTTP %d): %w", suffix, status, ErrUnavailable)
 }
