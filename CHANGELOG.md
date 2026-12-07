@@ -25,12 +25,31 @@ All notable changes to this project are documented here. The format follows
 - AI limits (`STACKBRIDGE_AI_ATTEMPT_TIMEOUT`, `_DEADLINE`, `_MAX_CONCURRENT`), token usage in the
   agent log, and `STACKBRIDGE_LOG_FORMAT` / `STACKBRIDGE_LOG_LEVEL`.
 - MIT license, `SECURITY.md` and this changelog.
+- Startup warning when a password is set on a non-loopback address without
+  `STACKBRIDGE_COOKIE_SECURE=1`; the README documents an HTTPS reverse proxy (Caddy example).
+- `stackbridge -h` lists the subcommands; shutdown gives in-flight requests 10 s, then closes
+  connections and exits 0.
+- Dependency cycles among the steps of an imported profile are rejected, and completion keys must
+  be known step keys.
+- Coach generation moves from GET to POST; generated topic keys are content-derived (imports
+  accept both `gen-<id>-<n>` and `gen-<id>-<8 hex>`); the dashboard says "AI provider rejected the
+  credentials, check Settings" on 401/403, and links to generated resources show the hostname.
 
 ### Changed
 
 - The default listen address is `127.0.0.1:8080`; a non-loopback address without a password
   refuses to start unless `STACKBRIDGE_ALLOW_NO_AUTH=1`.
-- Default AI timeouts are 30 s per attempt and 60 s per call; the server write timeout is 120 s.
+- Default AI timeouts are 30 s per attempt and 60 s per call; the server write timeout is derived
+  from them: `max(120 s, 2 x AI deadline + 30 s)`. AI topic generation is bounded by the AI deadline.
+- `compose.yaml` requires `STACKBRIDGE_PASSWORD` and no longer sets `STACKBRIDGE_ALLOW_NO_AUTH`.
+- Boolean environment variables are parsed strictly (`1`, `true`, `0`, `false`, empty); other values
+  are a startup error. `STACKBRIDGE_LLM_FAULT` without fault injection or demo mode is a startup
+  error.
+- `stackbridge backup` opens the source read-only without migrating it and publishes the copy
+  atomically (temp file, then hard link).
+- `.env.example` keeps comments on their own lines (`docker --env-file` does not strip trailing ones).
+- The release workflow passes the tag through an environment variable, validates it and uses
+  least-privilege job permissions.
 - CLI provider names are `claude-cli` and `codex-cli` (the aliases `claude` and `codex` still work).
 - Fault injection controls need `STACKBRIDGE_DEMO=1` or `STACKBRIDGE_FAULT_INJECTION=1`.
 - Responses carry a strict Content-Security-Policy and other security headers; cross-origin

@@ -22,11 +22,12 @@ Capabilities:
 ### Docker
 
 ```
-cp .env.example .env        # add an API key if you want AI; optional
+cp .env.example .env        # set STACKBRIDGE_PASSWORD (required); add an API key for AI (optional)
 docker compose up -d
 ```
 
-Open http://localhost:8080. The compose file publishes the port on `127.0.0.1` only and keeps
+Open http://localhost:8080 and sign in with `STACKBRIDGE_PASSWORD` (any user name). Compose
+refuses to start while the password is empty. The compose file publishes the port on `127.0.0.1` only and keeps
 data in the `stackbridge-data` volume (`/data/stackbridge.db`). The image is distroless and runs
 as a non-root user. It does not contain the `claude` or `codex` CLIs, so inside Docker use an API
 provider (see below). Without any provider the app runs on rule-based fallbacks.
@@ -35,13 +36,11 @@ Without compose:
 
 ```
 docker build -t stackbridge .
-docker run -d -p 127.0.0.1:8080:8080 -v stackbridge-data:/data \
-  -e STACKBRIDGE_ALLOW_NO_AUTH=1 --env-file .env stackbridge
+docker run -d -p 127.0.0.1:8080:8080 -v stackbridge-data:/data --env-file .env stackbridge
 ```
 
-`STACKBRIDGE_ALLOW_NO_AUTH=1` is needed because the container listens on `:8080`; it is safe
-only because the host port is bound to `127.0.0.1`. To publish the port on a network, set
-`STACKBRIDGE_PASSWORD` instead.
+The container listens on `:8080` (non-loopback), so it refuses to start without
+`STACKBRIDGE_PASSWORD` in `.env`.
 
 ### Binary
 
@@ -58,7 +57,7 @@ with `SHA256SUMS`), then:
 Needs Go 1.26.
 
 ```
-make run     # builds and starts on :8080 with the demo profile and demo controls
+make run     # builds and starts on 127.0.0.1:8080 with the demo profile and demo controls
 make build   # bin/stackbridge only
 ```
 
@@ -127,7 +126,7 @@ codex login   # log in once
 |---|---|---|
 | `STACKBRIDGE_ADDR` | `127.0.0.1:8080` (`:8080` in Docker) | Listen address (flag `-addr`) |
 | `STACKBRIDGE_DB` | `stackbridge.db` (`/data/stackbridge.db` in Docker) | SQLite file (flag `-db`) |
-| `STACKBRIDGE_PASSWORD` | unset | Turns on the single-user login |
+| `STACKBRIDGE_PASSWORD` | unset | Turns on the single-user login (required by `compose.yaml`) |
 | `STACKBRIDGE_ALLOW_NO_AUTH` | unset | `1` allows a non-loopback address without a password |
 | `STACKBRIDGE_COOKIE_SECURE` | unset | `1` marks the session cookie `Secure` (behind TLS) |
 | `STACKBRIDGE_AI_ATTEMPT_TIMEOUT` | `30s` | Timeout of one provider attempt |
@@ -137,7 +136,11 @@ codex login   # log in once
 | `STACKBRIDGE_LOG_LEVEL` | `info` | `info` or `debug` |
 | `STACKBRIDGE_DEMO` | unset | `1` enables the demo banner, the simulated clock and fault controls |
 | `STACKBRIDGE_FAULT_INJECTION` | unset | `1` enables fault controls without the demo |
-| `STACKBRIDGE_LLM_FAULT` | none | Initial injected fault: `error`, `timeout` or `garbage` |
+| `STACKBRIDGE_LLM_FAULT` | none | Initial injected fault: `error`, `timeout` or `garbage`; needs `STACKBRIDGE_DEMO=1` or `STACKBRIDGE_FAULT_INJECTION=1`, else startup fails |
+
+Boolean variables accept `1`, `true`, `0`, `false` or empty (case-insensitive); any other value
+stops the server at startup and names the variable. The HTTP write timeout is derived from the
+AI deadline: `max(120 s, 2 x deadline + 30 s)`.
 
 Flags: `-seed` creates the demo profile if missing; `-seed-only` seeds and exits.
 Subcommands: `stackbridge [serve]`, `backup`, `version`, `healthcheck`.
@@ -154,13 +157,35 @@ Subcommands: `stackbridge [serve]`, `backup`, `version`, `healthcheck`.
 - State-changing requests from other origins are rejected (cross-origin protection), and every
   response carries a strict Content-Security-Policy (no inline script or style) and other
   security headers.
-- Behind a TLS reverse proxy set `STACKBRIDGE_COOKIE_SECURE=1`. The login limiter sees the
-  proxy's address for every client, so add rate limiting at the proxy.
+- StackBridge has no built-in TLS. Over plain HTTP on a LAN or any non-loopback address, the
+  password and the session cookie can be sniffed by anyone on the network path. Serve it behind
+  an HTTPS reverse proxy and set `STACKBRIDGE_COOKIE_SECURE=1`; the server logs a warning at
+  startup when a password is set, the address is not loopback and the cookie is not `Secure`.
+  The login limiter sees the proxy's address for every client, so add rate limiting at the proxy.
+
+  Minimal Caddy example (automatic HTTPS):
+
+  ```
+  stackbridge.example.com {
+      reverse_proxy 127.0.0.1:8080
+  }
+  ```
 - Fault injection and the demo clock are off unless `STACKBRIDGE_DEMO=1` or
   `STACKBRIDGE_FAULT_INJECTION=1`.
 - It is a single-user app: there are no accounts and no per-user separation.
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## AI-generated topics
+
+For a gap skill that has no curriculum, Regenerate (with an AI provider) asks the model for a
+short list of topics, validates them (https-only resources, strict shape) and stores them per
+skill. Such steps carry an "AI topic" badge, and their links show the hostname they point to.
+Topic keys are derived from the content, so the same topic keeps the same key. Without AI, or
+when the call fails, the path uses generic steps. Reset a skill's stored topics with
+`DELETE /api/v1/skills/{id}/topics`. Coach cards are generated on request with a POST, not a GET.
+If the provider rejects the credentials (HTTP 401 or 403), the dashboard says "AI provider
+rejected the credentials, check Settings".
 
 ## Backups and upgrades
 
@@ -171,7 +196,8 @@ stackbridge backup ./backup.db                            # consistent copy (VAC
 docker compose exec stackbridge /stackbridge backup /data/backup.db
 ```
 
-`backup` refuses to overwrite an existing file. Upgrades run numbered migrations when the app
+`backup` opens the source read-only (it never migrates it), writes to a temporary file next to
+the destination and publishes it atomically. It refuses to overwrite an existing file. Upgrades run numbered migrations when the app
 starts, so an older database is upgraded in place: stop the app, back up, start the new version.
 A profile can also be exported as JSON (`format_version` 1), imported again, or deleted from the
 profile page and the API.
