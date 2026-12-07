@@ -345,6 +345,7 @@ func (s *server) apiUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		p := in.profile(cur.Goal)
+		p.Goal = cur.Goal // the goal is only changed through the goal endpoint
 		p.ID = id
 		err = s.svc.UpdateProfile(r.Context(), p)
 	}

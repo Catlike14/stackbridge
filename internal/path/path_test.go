@@ -131,3 +131,33 @@ func TestBuildFillsLevelsNoTopicCovers(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildGenericStepPrecedesHigherTopics(t *testing.T) {
+	_, c := setup(t)
+	const k8sID = 88
+	steps := path.Build([]gap.Gap{{SkillID: k8sID, Name: "Kubernetes", Current: 0, Target: 2}}, c)
+	pos := map[string]int{}
+	for i, s := range steps {
+		pos[s.Key] = i
+	}
+	gen, ok := pos[path.GenericKey(k8sID, 1)]
+	if !ok {
+		t.Fatalf("no generic level-1 step: %v", steps)
+	}
+	for _, s := range steps {
+		if s.Level > 1 && pos[s.Key] < gen {
+			t.Errorf("%s (level %d) precedes %s", s.Key, s.Level, path.GenericKey(k8sID, 1))
+		}
+	}
+	// Reorder must reject putting a level-2 topic first.
+	order := make([]string, 0, len(steps))
+	for _, s := range steps {
+		if s.Level > 1 {
+			order = append(order, s.Key)
+		}
+	}
+	order = append(order, path.GenericKey(k8sID, 1))
+	if _, err := path.Reorder(steps, order); err == nil {
+		t.Error("Reorder accepted a level-2 topic before the generic level-1 step")
+	}
+}

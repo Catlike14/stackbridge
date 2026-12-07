@@ -113,6 +113,7 @@ func Build(gaps []gap.Gap, cat *catalog.Catalog) []Step {
 				})
 			}
 		}
+		topicEnd := len(cands)
 		// Levels no curriculum topic reaches get a generic step so the path
 		// never ends below the requested level.
 		covered := map[profile.Level]bool{}
@@ -128,6 +129,12 @@ func Build(gaps []gap.Gap, cat *catalog.Catalog) []Step {
 			for _, c := range cands[start:] {
 				if c.Level < l {
 					requires = append(requires, c.Key)
+				}
+			}
+			// ...and before every curriculum topic of this gap above its level.
+			for i := start; i < topicEnd; i++ {
+				if cands[i].Level > l {
+					cands[i].Requires = append(cands[i].Requires, GenericKey(g.SkillID, l))
 				}
 			}
 			cands = append(cands, Step{

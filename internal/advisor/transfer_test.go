@@ -246,3 +246,23 @@ func TestTransferUnrelatedSkipOfTinyStepIsDropped(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+func TestTransferSkipNeedsEvidenceAtStepLevel(t *testing.T) {
+	// Go level 4 evidence must not skip a level-5 Go step.
+	p := phpProfile()
+	p.Skills = append(p.Skills, profile.SkillLevel{SkillID: skGo, Level: 4})
+	hi := step("hi", 30, false)
+	hi.Level = 5
+	out := fmt.Sprintf(`{"adjustments":[{"key":"hi","mode":"skip","minutes":0,"reason":"r","evidence_skill_id":%d}]}`, skGo)
+	a, _ := newAdvisor(t, &fakeCompleter{out: out})
+	res := a.Transfer(context.Background(), p, []path.Step{hi})
+	if !res.AI || len(res.Value) != 1 || res.Value[0].Mode != path.Shorten || res.Value[0].Minutes != 15 {
+		t.Fatalf("result = %+v", res)
+	}
+	// The rule path applies the same bar.
+	lo := step("rest-basics", 30, false)
+	lo.Level = 5
+	if got := a.RuleTransfer(phpProfile(), []path.Step{lo}); len(got) != 0 {
+		t.Errorf("rule skip of a level-5 step on level-4 evidence: %+v", got)
+	}
+}

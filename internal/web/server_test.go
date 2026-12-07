@@ -662,3 +662,24 @@ func TestGapsEmptyStates(t *testing.T) {
 		t.Error("requirements without gaps must show Nothing to learn")
 	}
 }
+
+func TestUpdateProfileAPIIgnoresGoal(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	before, err := f.svc.Profile(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"name":"Ada Seed","years_experience":8,"home_skill_id":1,"daily_minutes":60,"skills":[{"skill_id":1,"level":4}],"goal":{"kind":"bogus","text":"x"}}`
+	rec := f.do("PUT", "/api/v1/profiles/"+itoa(id), body, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+	after, err := f.svc.Profile(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Goal != before.Goal {
+		t.Errorf("goal changed: %+v -> %+v", before.Goal, after.Goal)
+	}
+}

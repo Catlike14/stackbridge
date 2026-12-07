@@ -164,9 +164,10 @@ func (a *Advisor) parseTransfer(p profile.Profile, open []path.Step, raw json.Ra
 			if p.LevelOf(o.EvidenceSkillID) < minEvidenceLevel {
 				return nil, fmt.Errorf("skip of %q needs evidence at level %d or higher", o.Key, int(minEvidenceLevel))
 			}
-			if !a.related(s, o.EvidenceSkillID) {
-				// The evidence skill has no known link to this topic: keep the
-				// model's reason but only credit half the time.
+			if !a.related(s, o.EvidenceSkillID) || p.LevelOf(o.EvidenceSkillID) < s.Level {
+				// The evidence skill has no known link to this topic, or is
+				// below the step's own level: keep the model's reason but only
+				// credit half the time.
 				half := max(s.BaseMinutes/2, minShortenMinutes)
 				if half >= s.BaseMinutes {
 					continue
@@ -238,6 +239,9 @@ func (a *Advisor) RuleTransfer(p profile.Profile, steps []path.Step) []path.Adju
 					continue
 				}
 				cand, ok := ruleAdjustment(s, tr)
+				if ok && cand.Mode == path.Skip && sk.Level < s.Level {
+					continue // evidence below the step's level cannot justify a skip
+				}
 				if ok && (best == nil || cand.Minutes < best.Minutes) {
 					best = &cand
 				}
