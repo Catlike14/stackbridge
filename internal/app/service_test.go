@@ -697,7 +697,11 @@ func TestRegenerateUsesGeneratedTopics(t *testing.T) {
 			t.Fatal(err)
 		}
 		gen, generic := genKeys(r1.Path.Steps)
-		want := []string{"gen-19-1", "gen-19-2", "gen-19-3"}
+		want := []string{
+			advisor.TopicKey(skRedis, "Redis data types"),
+			advisor.TopicKey(skRedis, "Key expiry and eviction"),
+			advisor.TopicKey(skRedis, "Replication and persistence"),
+		}
 		if !slices.Equal(gen, want) {
 			t.Fatalf("gen = %v, want %v", gen, want)
 		}

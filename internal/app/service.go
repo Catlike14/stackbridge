@@ -427,12 +427,15 @@ func (s *Service) generateTopics(ctx context.Context, gaps []gap.Gap, stored map
 		if len(res.Value) == 0 {
 			continue
 		}
-		stored[g.SkillID] = res.Value
-		if err := s.Store.SaveGeneratedTopics(ctx, g.SkillID, res.Provider, res.Value); err != nil {
+		// A concurrent Regenerate may have stored its own set first; build the
+		// path from whatever was persisted so every step key exists in the store.
+		kept, err := s.Store.FillGeneratedTopics(ctx, g.SkillID, res.Provider, res.Value)
+		if err != nil {
 			s.logger().Warn("saving generated topics", "skill", g.SkillID, "err", err)
 			continue
 		}
-		s.logger().Info("saved generated topics", "skill", g.SkillID, "count", len(res.Value), "provider", res.Provider)
+		stored[g.SkillID] = kept
+		s.logger().Info("saved generated topics", "skill", g.SkillID, "count", len(kept), "provider", res.Provider)
 	}
 }
 
