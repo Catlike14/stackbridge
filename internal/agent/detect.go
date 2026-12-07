@@ -15,6 +15,10 @@ import (
 const (
 	maxStderrRunes = 200
 	waitDelay      = 2 * time.Second
+	// maxStdoutBytes and maxStderrBytes cap what a CLI may print; more than
+	// that is treated as invalid output rather than buffered without bound.
+	maxStdoutBytes = 1 << 20
+	maxStderrBytes = 64 << 10
 )
 
 // commandFunc builds an exec.Cmd; tests replace it with a helper process.
@@ -66,9 +70,10 @@ func runCLI(ctx context.Context, command commandFunc, provider, path string, arg
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.WaitDelay = waitDelay
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{max: maxStdoutBytes}
+	stderr := &limitedBuffer{max: maxStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	err := cmd.Run()
 	if ctx.Err() != nil {
@@ -77,14 +82,60 @@ func runCLI(ctx context.Context, command commandFunc, provider, path string, arg
 		}
 		return nil, fmt.Errorf("%s: %w", provider, ctx.Err())
 	}
+	if stdout.overflow || stderr.overflow {
+		return nil, fmt.Errorf("%s: output exceeds the size limit: %w", provider, ErrInvalidOutput)
+	}
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("%s: binary not found: %w", provider, ErrUnavailable)
 		}
-		return stdout.Bytes(), fmt.Errorf("%s: run failed (%s): %w", provider, excerpt(stderr.String(), exitText(err)), ErrUnavailable)
+		failure := fmt.Errorf("%s: run failed (%s): %w", provider, excerpt(stderr.String(), exitText(err)), ErrUnavailable)
+		if permanentExit(err) {
+			failure = fmt.Errorf("%w: %w", failure, ErrPermanent)
+		}
+		return stdout.Bytes(), failure
 	}
 	return stdout.Bytes(), nil
 }
+
+// permanentExit reports whether the exit status means the CLI rejected its
+// invocation (usage error 2, not executable 126, not found 127), which a
+// retry cannot fix.
+func permanentExit(err error) bool {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return false
+	}
+	switch ee.ExitCode() {
+	case 2, 126, 127:
+		return true
+	}
+	return false
+}
+
+// limitedBuffer keeps at most max bytes and records that more was written.
+// Write always reports success so the child is never blocked on a full pipe.
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	max      int
+	overflow bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := b.max - b.buf.Len(); n > room {
+		b.overflow = true
+		p = p[:room]
+	}
+	b.buf.Write(p)
+	return n, nil
+}
+
+// Bytes returns the kept output.
+func (b *limitedBuffer) Bytes() []byte { return b.buf.Bytes() }
+
+// String returns the kept output as a string.
+func (b *limitedBuffer) String() string { return b.buf.String() }
 
 func exitText(err error) string {
 	var ee *exec.ExitError

@@ -396,3 +396,15 @@ func TestChainParentDeadlineWrapsTimeout(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestChainPermanentErrorSkipsRetry(t *testing.T) {
+	a := &stubCompleter{name: "a", fn: func(context.Context, Request) (json.RawMessage, error) {
+		return nil, fmt.Errorf("a: not logged in: %w: %w", ErrUnavailable, ErrPermanent)
+	}}
+	b := okStub("b", `{}`)
+	c := &Chain{Providers: []Completer{a, b}}
+	res, err := c.Do(context.Background(), Request{Feature: "t"}, nil)
+	if err != nil || res.Provider != "b" || a.Calls() != 1 {
+		t.Fatalf("res=%+v err=%v a.calls=%d (permanent must not retry but must fall through)", res, err, a.Calls())
+	}
+}

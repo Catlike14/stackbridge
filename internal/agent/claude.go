@@ -51,7 +51,7 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (json.RawMessage,
 		// "Not logged in"); prefer that over the bare exit status.
 		var env claudeEnvelope
 		if json.Unmarshal(out, &env) == nil && env.IsError && strings.TrimSpace(env.Result) != "" {
-			return nil, fmt.Errorf("claude: %s: %w", excerpt(env.Result, "error"), ErrUnavailable)
+			return nil, fmt.Errorf("claude: %s: %w: %w", excerpt(env.Result, "error"), ErrUnavailable, ErrPermanent)
 		}
 		return nil, err
 	}
@@ -60,7 +60,9 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (json.RawMessage,
 		return nil, fmt.Errorf("claude: unreadable envelope: %w", ErrInvalidOutput)
 	}
 	if env.IsError {
-		return nil, fmt.Errorf("claude: %s: %w", excerpt(env.Result, "error"), ErrUnavailable)
+		// The CLI ran and reported why it failed (not logged in, bad model):
+		// asking again gives the same answer.
+		return nil, fmt.Errorf("claude: %s: %w: %w", excerpt(env.Result, "error"), ErrUnavailable, ErrPermanent)
 	}
 	if len(env.StructuredOutput) > 0 && string(env.StructuredOutput) != "null" {
 		return env.StructuredOutput, nil

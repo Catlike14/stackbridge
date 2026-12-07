@@ -31,6 +31,10 @@ var (
 	ErrUnavailable = errors.New("agent: provider unavailable")
 	// ErrInvalidOutput means the provider answered with unusable output.
 	ErrInvalidOutput = errors.New("agent: invalid output")
+	// ErrPermanent marks a provider failure that retrying cannot fix, such as
+	// a missing login or a rejected flag. The chain skips the retry and moves
+	// on to the next provider. It is always wrapped together with ErrUnavailable.
+	ErrPermanent = errors.New("agent: permanent provider error")
 	// ErrNoProvider means the chain has no providers configured.
 	ErrNoProvider = errors.New("agent: no provider configured")
 )

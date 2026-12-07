@@ -41,9 +41,9 @@ type Result struct {
 }
 
 // Do sends req to each provider in turn. Output must be valid JSON and pass
-// validate (which may be nil). An error that is neither a timeout nor invalid
-// output is retried once per provider while the overall deadline allows;
-// timeouts and invalid output move on to the next provider. Every attempt is
+// validate (which may be nil). An error that is not a timeout, invalid
+// output or permanent (ErrPermanent) is retried once per provider while the overall deadline allows;
+// timeouts, invalid output and permanent errors move on to the next provider. Every attempt is
 // recorded. If the parent context is cancelled, Do stops at once and returns
 // an error wrapping ctx.Err().
 func (c *Chain) Do(ctx context.Context, req Request, validate func(json.RawMessage) error) (Result, error) {
@@ -71,9 +71,10 @@ func (c *Chain) Do(ctx context.Context, req Request, validate func(json.RawMessa
 			if ctx.Err() != nil {
 				return Result{}, parentErr(ctx)
 			}
-			// Invalid output and timeouts move on to the next provider so a
-			// hung provider leaves budget for the fallback.
-			if errors.Is(err, ErrInvalidOutput) || errors.Is(err, ErrTimeout) {
+			// Invalid output, timeouts and permanent errors move on to the next
+			// provider so a hung or misconfigured provider leaves budget for
+			// the fallback.
+			if errors.Is(err, ErrInvalidOutput) || errors.Is(err, ErrTimeout) || errors.Is(err, ErrPermanent) {
 				break
 			}
 		}

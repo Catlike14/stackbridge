@@ -51,6 +51,20 @@ func TestHelperProcess(t *testing.T) {
 	case "fail":
 		fmt.Fprint(os.Stderr, strings.Repeat("boom\n", 100))
 		os.Exit(3)
+	case "flood-stdout":
+		os.Stdout.Write(make([]byte, 2<<20))
+	case "flood-stderr":
+		fmt.Fprint(os.Stderr, strings.Repeat("x", 200<<10))
+		os.Exit(1)
+	case "exit2":
+		fmt.Fprint(os.Stderr, "usage: bad flag")
+		os.Exit(2)
+	case "codex-flood":
+		for i, a := range args {
+			if a == "-o" {
+				os.WriteFile(args[i+1], append([]byte(`{"pad":"`), append(make([]byte, 2<<20), '"', '}')...), 0o600)
+			}
+		}
 	case "sleep":
 		time.Sleep(30 * time.Second)
 	case "codex":
@@ -220,5 +234,92 @@ func TestClaudeExitErrorUsesEnvelopeResult(t *testing.T) {
 				t.Errorf("err = %v, want ErrUnavailable containing %q", err, tc.wantIn)
 			}
 		})
+	}
+}
+
+func TestCodexArgsAreToolFree(t *testing.T) {
+	var got []string
+	x := &CodexCLI{command: func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		got = args
+		return helperCommand("codex", `{"ok":true}`)(ctx, name, args...)
+	}}
+	if _, err := x.Complete(context.Background(), testReq); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--ignore-user-config", "--ignore-rules", "--ephemeral", "-s"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("missing %s in %v", want, got)
+		}
+	}
+	if i := slices.Index(got, "-s"); i < 0 || got[i+1] != "read-only" {
+		t.Errorf("sandbox must be read-only: %v", got)
+	}
+}
+
+func TestCLIOutputIsCapped(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func() error
+	}{
+		{"claude stdout", func() error {
+			_, err := (&ClaudeCLI{command: helperCommand("flood-stdout", "")}).Complete(context.Background(), testReq)
+			return err
+		}},
+		{"codex stdout", func() error {
+			_, err := (&CodexCLI{command: helperCommand("flood-stdout", "")}).Complete(context.Background(), testReq)
+			return err
+		}},
+		{"codex output file", func() error {
+			_, err := (&CodexCLI{command: helperCommand("codex-flood", "")}).Complete(context.Background(), testReq)
+			return err
+		}},
+		{"claude stderr", func() error {
+			_, err := (&ClaudeCLI{command: helperCommand("flood-stderr", "")}).Complete(context.Background(), testReq)
+			return err
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.run()
+			if !errors.Is(err, ErrInvalidOutput) {
+				t.Fatalf("err = %v, want ErrInvalidOutput", err)
+			}
+		})
+	}
+}
+
+func TestLimitedBuffer(t *testing.T) {
+	b := &limitedBuffer{max: 4}
+	n, err := b.Write([]byte("abcdef"))
+	if n != 6 || err != nil {
+		t.Fatalf("n=%d err=%v (must swallow overflow so the child is not blocked)", n, err)
+	}
+	if string(b.Bytes()) != "abcd" || !b.overflow {
+		t.Fatalf("got %q overflow=%v", b.Bytes(), b.overflow)
+	}
+}
+
+func TestPermanentErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		c    Completer
+	}{
+		{"claude envelope", &ClaudeCLI{command: helperCommand("stdout", `{"is_error":true,"result":"Not logged in"}`)}},
+		{"claude failed envelope", &ClaudeCLI{command: helperCommand("fail-envelope", `{"is_error":true,"result":"Not logged in"}`)}},
+		{"usage exit", &ClaudeCLI{command: helperCommand("exit2", "")}},
+		{"codex usage exit", &CodexCLI{command: helperCommand("exit2", "")}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.c.Complete(context.Background(), testReq)
+			if !errors.Is(err, ErrPermanent) || !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("err = %v, want ErrPermanent and ErrUnavailable", err)
+			}
+		})
+	}
+	// An ordinary failure stays retryable.
+	_, err := (&ClaudeCLI{command: helperCommand("fail", "")}).Complete(context.Background(), testReq)
+	if errors.Is(err, ErrPermanent) {
+		t.Fatalf("exit 3 must not be permanent: %v", err)
 	}
 }

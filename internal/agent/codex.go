@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -38,6 +39,10 @@ func (c *CodexCLI) Complete(ctx context.Context, req Request) (json.RawMessage, 
 	}
 	args := []string{
 		"exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only",
+		// Tool-free like the claude provider: do not load the operator's
+		// config.toml (MCP servers, plugins) or exec-policy rules. Auth still
+		// comes from CODEX_HOME.
+		"--ignore-user-config", "--ignore-rules",
 		"--output-schema", schemaFile, "-o", outFile,
 	}
 	if c.Model != "" {
@@ -47,9 +52,17 @@ func (c *CodexCLI) Complete(ctx context.Context, req Request) (json.RawMessage, 
 	if _, err := runCLI(ctx, c.command, "codex", path, args, req.System+"\n\n"+req.Prompt, dir); err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(outFile)
+	f, err := os.Open(outFile)
 	if err != nil {
 		return nil, fmt.Errorf("codex: no output file: %w", ErrInvalidOutput)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxStdoutBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("codex: reading output file: %w", ErrInvalidOutput)
+	}
+	if len(b) > maxStdoutBytes {
+		return nil, fmt.Errorf("codex: output file exceeds %d bytes: %w", maxStdoutBytes, ErrInvalidOutput)
 	}
 	if !json.Valid(b) {
 		return nil, fmt.Errorf("codex: output is not JSON: %w", ErrInvalidOutput)
