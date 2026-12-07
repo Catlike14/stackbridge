@@ -6,9 +6,9 @@ gracefully when it fails. Go 1.26, stdlib first.
 
 ## Source of truth
 
-- Design: `docs/superpowers/specs/2026-12-07-stackbridge-design.md` (the "Resolved" and
+- Design: `docs/design.md` (the "Resolved" and
   "Revisions" sections override earlier ones).
-- Plan: `docs/superpowers/plans/2026-12-07-stackbridge.md` — tasks with exact
+- Plan: `docs/plan.md` — tasks with exact
   signatures. Implement **only your task**; use the names in its Interfaces block.
 - Decision log: `.worklog/README.md` (decisions D1..Dn).
 

@@ -1,5 +1,6 @@
 # StackBridge Implementation Plan
 
+> Executed task by task: one implementer subagent per task, then a reviewer. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A Go web service + JSON API that turns a developer's skills and goal into a gap analysis, an ordered, timed learning path with progress tracking, and LLM-powered features ("skip what you know", goal interpretation, order debate, step coach) that degrade gracefully when the LLM fails.
 
@@ -7,7 +8,7 @@
 
 **Tech Stack:** Go 1.26 stdlib (`net/http` patterns, `html/template`, `log/slog`, `embed`, `database/sql`), `modernc.org/sqlite`, vendored htmx 2.x. No other runtime deps.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-stackbridge-design.md` (read "Resolved after builder check" and "Revisions after adversarial review": they override earlier sections).
+**Spec:** `docs/design.md` (read "Resolved after builder check" and "Revisions after adversarial review": they override earlier sections).
 
 ## Global Constraints
 
