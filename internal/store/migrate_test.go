@@ -169,3 +169,63 @@ func TestApplyMigrationSkipsApplied(t *testing.T) {
 		t.Errorf("re-applying: %v", err)
 	}
 }
+
+func TestBackupFileLeavesSourceUnmigrated(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "old.db")
+	db := rawDB(t, src)
+	if _, err := db.ExecContext(ctx, `CREATE TABLE a (id INTEGER); INSERT INTO a VALUES (7); PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "copy.db")
+	if err := BackupFile(ctx, src, dst); err != nil {
+		t.Fatalf("BackupFile: %v", err)
+	}
+	var v int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil || v != 1 {
+		t.Errorf("source user_version = %d, %v, want 1", v, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name = 'profiles'`).Scan(&v); err != nil || v != 0 {
+		t.Errorf("source was migrated: %d, %v", v, err)
+	}
+	cp := rawDB(t, dst)
+	var n int
+	if err := cp.QueryRowContext(ctx, `SELECT id FROM a`).Scan(&n); err != nil || n != 7 {
+		t.Errorf("copy row = %d, %v", n, err)
+	}
+	if err := cp.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil || v != 1 {
+		t.Errorf("copy user_version = %d, %v", v, err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Errorf("leftover temp file %s", e.Name())
+		}
+	}
+}
+
+func TestBackupFileExistingTarget(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "s.db")
+	if _, err := rawDB(t, src).ExecContext(ctx, `CREATE TABLE a (id INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "keep.db")
+	if err := os.WriteFile(dst, []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := BackupFile(ctx, src, dst); !errors.Is(err, ErrExists) {
+		t.Fatalf("err = %v, want ErrExists", err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "precious" {
+		t.Errorf("target changed: %q", b)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Errorf("leftover temp file %s", e.Name())
+		}
+	}
+}

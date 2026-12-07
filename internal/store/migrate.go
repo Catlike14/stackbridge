@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -128,14 +130,54 @@ func (s *Store) Ping(ctx context.Context) error {
 // Backup writes a consistent copy of the database to dst. It fails with
 // ErrExists if dst already exists.
 func (s *Store) Backup(ctx context.Context, dst string) error {
-	if _, err := os.Stat(dst); err == nil {
+	return vacuumTo(ctx, s.db, dst)
+}
+
+// BackupFile copies the database file src to dst without opening it through
+// Open: the source is opened read-only and is never migrated, so its schema
+// version is left as it is. It fails with ErrExists if dst already exists.
+func BackupFile(ctx context.Context, src, dst string) error {
+	if _, err := os.Stat(src); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	q := url.Values{}
+	q.Add("mode", "ro")
+	q.Add("_pragma", "busy_timeout(5000)")
+	dsn := (&url.URL{Scheme: "file", Opaque: escapePath(src), RawQuery: q.Encode()}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return fmt.Errorf("opening database read-only: %w", err)
+	}
+	defer db.Close()
+	return vacuumTo(ctx, db, dst)
+}
+
+// vacuumTo publishes a copy of db at dst atomically: VACUUM INTO a temporary
+// file in dst's directory, then hard-link it to dst (which fails if dst exists)
+// and remove the temporary file. On any error only the temporary file is removed.
+func vacuumTo(ctx context.Context, db *sql.DB, dst string) error {
+	if _, err := os.Lstat(dst); err == nil {
 		return fmt.Errorf("%w: %s", ErrExists, dst)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("checking backup destination: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, dst); err != nil {
-		_ = os.Remove(dst) // drop a partial copy
+	f, err := os.CreateTemp(filepath.Dir(dst), ".backup-*.tmp")
+	if err != nil {
+		return fmt.Errorf("creating temporary backup file: %w", err)
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("closing temporary backup file: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
 		return fmt.Errorf("backing up to %s: %w", dst, err)
+	}
+	if err := os.Link(tmp, dst); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%w: %s", ErrExists, dst)
+		}
+		return fmt.Errorf("publishing backup %s: %w", dst, err)
 	}
 	return nil
 }
