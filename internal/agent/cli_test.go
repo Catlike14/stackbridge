@@ -87,7 +87,8 @@ var testReq = Request{Feature: "t", System: "SYS", Prompt: "hello", Schema: json
 
 func TestClaudeParsesStructuredOutput(t *testing.T) {
 	c := &ClaudeCLI{Path: "claude", command: helperCommand("claude-args", "")}
-	out, err := c.Complete(context.Background(), testReq)
+	comp, err := c.Complete(context.Background(), testReq)
+	out := comp.Output
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,8 @@ func TestClaudeIsError(t *testing.T) {
 
 func TestClaudeResultFallback(t *testing.T) {
 	c := &ClaudeCLI{command: helperCommand("stdout", `{"is_error":false,"result":"{\"a\":1}"}`)}
-	out, err := c.Complete(context.Background(), testReq)
+	comp, err := c.Complete(context.Background(), testReq)
+	out := comp.Output
 	if err != nil || string(out) != `{"a":1}` {
 		t.Fatalf("out=%s err=%v", out, err)
 	}
@@ -172,7 +174,8 @@ func TestCLINotFound(t *testing.T) {
 
 func TestCodexReadsOutputFile(t *testing.T) {
 	x := &CodexCLI{command: helperCommand("codex", `{"ok":true}`)}
-	out, err := x.Complete(context.Background(), testReq)
+	comp, err := x.Complete(context.Background(), testReq)
+	out := comp.Output
 	if err != nil || string(out) != `{"ok":true}` {
 		t.Fatalf("out=%s err=%v", out, err)
 	}
@@ -321,5 +324,21 @@ func TestPermanentErrors(t *testing.T) {
 	_, err := (&ClaudeCLI{command: helperCommand("fail", "")}).Complete(context.Background(), testReq)
 	if errors.Is(err, ErrPermanent) {
 		t.Fatalf("exit 3 must not be permanent: %v", err)
+	}
+}
+
+func TestClaudeCLIUsage(t *testing.T) {
+	c := &ClaudeCLI{command: helperCommand("stdout",
+		`{"is_error":false,"result":"","structured_output":{"a":1},"usage":{"input_tokens":12,"output_tokens":34}}`)}
+	comp, err := c.Complete(context.Background(), testReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if comp.Usage != (Usage{InputTokens: 12, OutputTokens: 34}) {
+		t.Errorf("usage = %+v", comp.Usage)
+	}
+	c = &ClaudeCLI{command: helperCommand("stdout", `{"is_error":false,"result":"{}"}`)}
+	if comp, err = c.Complete(context.Background(), testReq); err != nil || comp.Usage != (Usage{}) {
+		t.Errorf("no usage: %+v, %v", comp.Usage, err)
 	}
 }

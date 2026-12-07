@@ -22,20 +22,20 @@ type CodexCLI struct {
 func (c *CodexCLI) Name() string { return "codex" }
 
 // Complete implements Completer.
-func (c *CodexCLI) Complete(ctx context.Context, req Request) (json.RawMessage, error) {
+func (c *CodexCLI) Complete(ctx context.Context, req Request) (Completion, error) {
 	path := c.Path
 	if path == "" {
 		path = "codex"
 	}
 	dir, err := os.MkdirTemp("", "stackbridge-codex-")
 	if err != nil {
-		return nil, fmt.Errorf("codex: temp dir: %w", ErrUnavailable)
+		return Completion{}, fmt.Errorf("codex: temp dir: %w", ErrUnavailable)
 	}
 	defer os.RemoveAll(dir)
 	schemaFile := filepath.Join(dir, "schema.json")
 	outFile := filepath.Join(dir, "out.json")
 	if err := os.WriteFile(schemaFile, req.Schema, 0o600); err != nil {
-		return nil, fmt.Errorf("codex: writing schema: %w", ErrUnavailable)
+		return Completion{}, fmt.Errorf("codex: writing schema: %w", ErrUnavailable)
 	}
 	args := []string{
 		"exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only",
@@ -50,22 +50,22 @@ func (c *CodexCLI) Complete(ctx context.Context, req Request) (json.RawMessage, 
 	}
 	args = append(args, "-")
 	if _, err := runCLI(ctx, c.command, "codex", path, args, req.System+"\n\n"+req.Prompt, dir); err != nil {
-		return nil, err
+		return Completion{}, err
 	}
 	f, err := os.Open(outFile)
 	if err != nil {
-		return nil, fmt.Errorf("codex: no output file: %w", ErrInvalidOutput)
+		return Completion{}, fmt.Errorf("codex: no output file: %w", ErrInvalidOutput)
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, maxStdoutBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("codex: reading output file: %w", ErrInvalidOutput)
+		return Completion{}, fmt.Errorf("codex: reading output file: %w", ErrInvalidOutput)
 	}
 	if len(b) > maxStdoutBytes {
-		return nil, fmt.Errorf("codex: output file exceeds %d bytes: %w", maxStdoutBytes, ErrInvalidOutput)
+		return Completion{}, fmt.Errorf("codex: output file exceeds %d bytes: %w", maxStdoutBytes, ErrInvalidOutput)
 	}
 	if !json.Valid(b) {
-		return nil, fmt.Errorf("codex: output is not JSON: %w", ErrInvalidOutput)
+		return Completion{}, fmt.Errorf("codex: output is not JSON: %w", ErrInvalidOutput)
 	}
-	return json.RawMessage(b), nil
+	return Completion{Output: json.RawMessage(b)}, nil
 }

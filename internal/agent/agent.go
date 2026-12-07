@@ -17,11 +17,22 @@ type Request struct {
 	Schema json.RawMessage
 }
 
+// Usage counts the tokens one completion used; zero means unknown.
+type Usage struct {
+	InputTokens, OutputTokens int
+}
+
+// Completion is the result of one successful Complete call.
+type Completion struct {
+	Output json.RawMessage
+	Usage  Usage
+}
+
 // Completer is an LLM backend that returns JSON for a Request. Complete must
 // return promptly once ctx is done (for example by killing a child process).
 type Completer interface {
 	Name() string
-	Complete(ctx context.Context, req Request) (json.RawMessage, error)
+	Complete(ctx context.Context, req Request) (Completion, error)
 }
 
 var (

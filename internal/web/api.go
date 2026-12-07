@@ -205,14 +205,16 @@ type skillDTO struct {
 }
 
 type runDTO struct {
-	ID         int64     `json:"id"`
-	Feature    string    `json:"feature"`
-	Provider   string    `json:"provider"`
-	Outcome    string    `json:"outcome"`
-	ErrorClass string    `json:"error_class,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	LatencyMS  int64     `json:"latency_ms"`
-	At         time.Time `json:"at"`
+	ID           int64     `json:"id"`
+	Feature      string    `json:"feature"`
+	Provider     string    `json:"provider"`
+	Outcome      string    `json:"outcome"`
+	ErrorClass   string    `json:"error_class,omitempty"`
+	Detail       string    `json:"detail,omitempty"`
+	LatencyMS    int64     `json:"latency_ms"`
+	InputTokens  int       `json:"input_tokens"`
+	OutputTokens int       `json:"output_tokens"`
+	At           time.Time `json:"at"`
 }
 
 func toStepDTOs(steps []path.Step) []stepDTO {
@@ -542,6 +544,7 @@ func (s *server) apiRuns(w http.ResponseWriter, r *http.Request) {
 func toRunDTO(r agent.Run) runDTO {
 	return runDTO{
 		ID: r.ID, Feature: r.Feature, Provider: r.Provider, Outcome: string(r.Outcome),
-		ErrorClass: r.ErrorClass, Detail: r.Detail, LatencyMS: r.Latency.Milliseconds(), At: r.At,
+		ErrorClass: r.ErrorClass, Detail: r.Detail, LatencyMS: r.Latency.Milliseconds(),
+		InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, At: r.At,
 	}
 }

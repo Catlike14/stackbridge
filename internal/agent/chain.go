@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -32,12 +33,19 @@ type Chain struct {
 	Logger *slog.Logger
 	// Now supplies Run.At; nil means time.Now.
 	Now func() time.Time
+	// MaxConcurrent bounds the Do calls in flight; calls beyond it wait
+	// (0 means 2). It is read on first use.
+	MaxConcurrent int
+
+	once sync.Once
+	sem  chan struct{}
 }
 
 // Result is a successful chain outcome.
 type Result struct {
 	Provider string
 	Output   json.RawMessage
+	Usage    Usage
 }
 
 // Do sends req to each provider in turn. Output must be valid JSON and pass
@@ -50,6 +58,10 @@ func (c *Chain) Do(ctx context.Context, req Request, validate func(json.RawMessa
 	if len(c.Providers) == 0 {
 		return Result{}, ErrNoProvider
 	}
+	if err := c.acquire(ctx); err != nil {
+		return Result{}, err
+	}
+	defer c.release()
 	deadline := orDefault(c.Deadline, defaultDeadline)
 	octx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -63,9 +75,9 @@ func (c *Chain) Do(ctx context.Context, req Request, validate func(json.RawMessa
 			if octx.Err() != nil {
 				return Result{}, allFailed(last)
 			}
-			out, label, err := c.attempt(octx, ctx, p, req, validate)
+			comp, label, err := c.attempt(octx, ctx, p, req, validate)
 			if err == nil {
-				return Result{Provider: label, Output: out}, nil
+				return Result{Provider: label, Output: comp.Output, Usage: comp.Usage}, nil
 			}
 			last = err
 			if ctx.Err() != nil {
@@ -81,6 +93,27 @@ func (c *Chain) Do(ctx context.Context, req Request, validate func(json.RawMessa
 	}
 	return Result{}, allFailed(last)
 }
+
+const defaultMaxConcurrent = 2
+
+// acquire takes a concurrency slot, waiting until one is free or ctx is done.
+func (c *Chain) acquire(ctx context.Context) error {
+	c.once.Do(func() {
+		n := c.MaxConcurrent
+		if n <= 0 {
+			n = defaultMaxConcurrent
+		}
+		c.sem = make(chan struct{}, n)
+	})
+	select {
+	case c.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return parentErr(ctx)
+	}
+}
+
+func (c *Chain) release() { <-c.sem }
 
 // parentErr describes a finished caller context.
 func parentErr(ctx context.Context) error {
@@ -107,7 +140,7 @@ func label(p Completer, mode FaultMode) string {
 
 // attempt runs one provider call, validates and records it. parent is the
 // caller's context, used to keep recording alive after cancellation.
-func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, validate func(json.RawMessage) error) (json.RawMessage, string, error) {
+func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, validate func(json.RawMessage) error) (Completion, string, error) {
 	mode := c.Faults.Mode()
 	timeout := orDefault(c.AttemptTimeout, defaultAttemptTimeout)
 	if mode == FaultTimeout && faultTimeoutAttempt < timeout {
@@ -117,7 +150,7 @@ func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, 
 	defer cancel()
 
 	start := time.Now()
-	var out json.RawMessage
+	var comp Completion
 	var err error
 	switch mode {
 	case FaultError:
@@ -126,9 +159,9 @@ func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, 
 		<-actx.Done()
 		err = ErrTimeout
 	case FaultGarbage:
-		out = json.RawMessage(`{"oops":`)
+		comp.Output = json.RawMessage(`{"oops":`)
 	default:
-		out, err = p.Complete(actx, req)
+		comp, err = p.Complete(actx, req)
 	}
 	latency := time.Since(start)
 
@@ -139,23 +172,23 @@ func (c *Chain) attempt(octx, parent context.Context, p Completer, req Request, 
 		err = fmt.Errorf("%w: %v", ErrTimeout, err)
 	}
 	if err == nil {
-		if !json.Valid(out) {
+		if !json.Valid(comp.Output) {
 			err = fmt.Errorf("%w: output is not valid JSON", ErrInvalidOutput)
 		} else if validate != nil {
-			if verr := validate(out); verr != nil {
+			if verr := validate(comp.Output); verr != nil {
 				err = fmt.Errorf("%w: %v", ErrInvalidOutput, verr)
 			}
 		}
 	}
 	lbl := label(p, mode)
-	c.record(parent, req.Feature, lbl, latency, err)
+	c.record(parent, req.Feature, lbl, latency, comp.Usage, err)
 	if err != nil {
-		return nil, lbl, err
+		return Completion{}, lbl, err
 	}
-	return out, lbl, nil
+	return comp, lbl, nil
 }
 
-func (c *Chain) record(ctx context.Context, feature, provider string, latency time.Duration, err error) {
+func (c *Chain) record(ctx context.Context, feature, provider string, latency time.Duration, usage Usage, err error) {
 	if c.Recorder == nil {
 		return
 	}
@@ -163,7 +196,7 @@ func (c *Chain) record(ctx context.Context, feature, provider string, latency ti
 	if now == nil {
 		now = time.Now
 	}
-	r := Run{Feature: feature, Provider: provider, Latency: latency, At: now()}
+	r := Run{Feature: feature, Provider: provider, Latency: latency, Usage: usage, At: now()}
 	r.Outcome, r.ErrorClass = classify(err)
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		r.Outcome, r.ErrorClass = Failed, "canceled"

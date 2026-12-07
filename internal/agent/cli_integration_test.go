@@ -29,8 +29,8 @@ func TestClaudeLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got struct{ Answer string }
-	if err := json.Unmarshal(out, &got); err != nil || got.Answer == "" {
-		t.Fatalf("out=%s err=%v", out, err)
+	if err := json.Unmarshal(out.Output, &got); err != nil || got.Answer == "" {
+		t.Fatalf("out=%s err=%v", out.Output, err)
 	}
-	t.Logf("claude answered: %s", out)
+	t.Logf("claude answered: %s", out.Output)
 }

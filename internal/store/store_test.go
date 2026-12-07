@@ -209,6 +209,23 @@ func TestRunsNewestFirst(t *testing.T) {
 	}
 }
 
+func TestRunsTokensRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	err := s.RecordRun(ctx, agent.Run{Feature: "goal", Provider: "p", Outcome: agent.OK,
+		Usage: agent.Usage{InputTokens: 10, OutputTokens: 20}, At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.Runs(ctx, 1)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("Runs = %v, %v", runs, err)
+	}
+	if runs[0].Usage != (agent.Usage{InputTokens: 10, OutputTokens: 20}) {
+		t.Errorf("usage = %+v", runs[0].Usage)
+	}
+}
+
 func TestSettings(t *testing.T) {
 	ctx := context.Background()
 	s := open(t)

@@ -45,7 +45,12 @@ type fakeAI struct {
 
 func (f *fakeAI) Name() string { return "fake" }
 
-func (f *fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+func (f *fakeAI) Complete(ctx context.Context, req agent.Request) (agent.Completion, error) {
+	out, err := f.complete(ctx, req)
+	return agent.Completion{Output: out}, err
+}
+
+func (f *fakeAI) complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
 	f.calls.Add(1)
 	if req.Feature == "transfer" {
 		if f.onTransfer != nil {

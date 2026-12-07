@@ -30,14 +30,14 @@ type fakeCompleter struct {
 
 func (f *fakeCompleter) Name() string { return "fake" }
 
-func (f *fakeCompleter) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+func (f *fakeCompleter) Complete(_ context.Context, req agent.Request) (agent.Completion, error) {
 	f.mu.Lock()
 	f.last = req
 	f.mu.Unlock()
 	if f.err != nil {
-		return nil, f.err
+		return agent.Completion{}, f.err
 	}
-	return json.RawMessage(f.out), nil
+	return agent.Completion{Output: json.RawMessage(f.out)}, nil
 }
 
 func (f *fakeCompleter) request() agent.Request {

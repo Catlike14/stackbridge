@@ -16,17 +16,22 @@ import (
 type stubCompleter struct {
 	name  string
 	fn    func(ctx context.Context, req Request) (json.RawMessage, error)
+	usage Usage
 	mu    sync.Mutex
 	calls int
 }
 
 func (s *stubCompleter) Name() string { return s.name }
 
-func (s *stubCompleter) Complete(ctx context.Context, req Request) (json.RawMessage, error) {
+func (s *stubCompleter) Complete(ctx context.Context, req Request) (Completion, error) {
 	s.mu.Lock()
 	s.calls++
 	s.mu.Unlock()
-	return s.fn(ctx, req)
+	out, err := s.fn(ctx, req)
+	if err != nil {
+		return Completion{}, err
+	}
+	return Completion{Output: out, Usage: s.usage}, nil
 }
 
 func (s *stubCompleter) Calls() int {
@@ -406,5 +411,66 @@ func TestChainPermanentErrorSkipsRetry(t *testing.T) {
 	res, err := c.Do(context.Background(), Request{Feature: "t"}, nil)
 	if err != nil || res.Provider != "b" || a.Calls() != 1 {
 		t.Fatalf("res=%+v err=%v a.calls=%d (permanent must not retry but must fall through)", res, err, a.Calls())
+	}
+}
+
+func TestChainMaxConcurrent(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	blocker := &stubCompleter{name: "p", fn: func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			return json.RawMessage(`{}`), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	rec := &memRecorder{}
+	c := &Chain{Providers: []Completer{blocker}, MaxConcurrent: 1, Recorder: rec}
+
+	first := make(chan error, 1)
+	go func() { _, err := c.Do(context.Background(), Request{Feature: "f"}, nil); first <- err }()
+	<-started
+
+	ctx, cancel := context.WithCancel(context.Background())
+	second := make(chan error, 1)
+	go func() { _, err := c.Do(ctx, Request{Feature: "f"}, nil); second <- err }()
+	time.Sleep(50 * time.Millisecond)
+	if n := blocker.Calls(); n != 1 {
+		t.Fatalf("second call started while the slot was taken: calls = %d", n)
+	}
+	cancel()
+	if err := <-second; !errors.Is(err, context.Canceled) {
+		t.Fatalf("second err = %v, want context.Canceled", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first err = %v", err)
+	}
+	if n := len(rec.Runs()); n != 1 {
+		t.Errorf("recorded %d runs, want 1", n)
+	}
+	// The slot is free again.
+	if _, err := c.Do(context.Background(), Request{Feature: "f"}, nil); err != nil {
+		t.Fatalf("third call: %v", err)
+	}
+}
+
+func TestChainRecordsUsage(t *testing.T) {
+	s := okStub("p", `{"a":1}`)
+	s.usage = Usage{InputTokens: 10, OutputTokens: 20}
+	rec := &memRecorder{}
+	c := &Chain{Providers: []Completer{s}, Recorder: rec}
+	res, err := c.Do(context.Background(), Request{Feature: "f"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Usage{InputTokens: 10, OutputTokens: 20}
+	if res.Usage != want {
+		t.Errorf("Result.Usage = %+v", res.Usage)
+	}
+	if runs := rec.Runs(); len(runs) != 1 || runs[0].Usage != want {
+		t.Errorf("runs = %+v", runs)
 	}
 }

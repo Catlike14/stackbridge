@@ -13,8 +13,8 @@
 <section class="card">
   <h2>Recent runs</h2>
   {{if .Runs}}
-  <table class="zebra"><thead><tr><th>Time</th><th>Feature</th><th>Provider</th><th>Outcome</th><th class="right">Latency</th><th>Detail</th></tr></thead><tbody>
-  {{range .Runs}}<tr><td>{{.At.Local.Format "15:04:05"}}</td><td>{{.Feature}}</td><td>{{.Provider}}</td><td><span class="badge o-{{.Outcome}}">{{.Outcome}}</span></td><td class="right">{{.Latency.Milliseconds}} ms</td><td class="muted">{{.Detail}}</td></tr>{{end}}
+  <table class="zebra"><thead><tr><th>Time</th><th>Feature</th><th>Provider</th><th>Outcome</th><th class="right">Latency</th><th class="right">Tokens</th><th>Detail</th></tr></thead><tbody>
+  {{range .Runs}}<tr><td>{{.At.Local.Format "15:04:05"}}</td><td>{{.Feature}}</td><td>{{.Provider}}</td><td><span class="badge o-{{.Outcome}}">{{.Outcome}}</span></td><td class="right">{{.Latency.Milliseconds}} ms</td><td class="right">{{if or .Usage.InputTokens .Usage.OutputTokens}}{{.Usage.InputTokens}}/{{.Usage.OutputTokens}}{{else}}—{{end}}</td><td class="muted">{{.Detail}}</td></tr>{{end}}
   </tbody></table>
   {{else}}<p class="muted">No AI calls yet.</p>{{end}}
 </section>
