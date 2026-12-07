@@ -61,6 +61,13 @@ type Step struct {
 	PartsDone int
 }
 
+// Left returns the minutes the step still has to be studied:
+// Minutes - DoneMinutes, never negative. A step that is still to do but has
+// nothing left (a Regenerate shortened it below its progress) counts as
+// finished: Next and Schedule skip it, and recording a part on it marks it
+// done with no extra minutes.
+func (s Step) Left() int { return max(0, s.Minutes-s.DoneMinutes) }
+
 // Path is a stored version of a learning path.
 type Path struct {
 	ID, ProfileID    int64

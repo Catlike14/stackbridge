@@ -1,6 +1,7 @@
 package path_test
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -150,5 +151,113 @@ func TestScheduleClampsProgress(t *testing.T) {
 	got := path.Schedule([]path.Step{st}, 20, time.Time{}, now, time.Time{})
 	if len(got.Today.Items) != 0 || len(got.Upcoming) != 0 || got.Today.Minutes != 0 {
 		t.Errorf("plan = %+v, want nothing scheduled", got)
+	}
+}
+
+func TestScheduleWithStudiedToday(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 30, 0, 0, time.UTC)
+	today := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		studied   int
+		wantToday []path.SessionItem
+		wantFirst time.Time // date of the first upcoming session
+		wantFin   time.Time
+	}{
+		{
+			name:      "budget used up",
+			studied:   20,
+			wantFirst: today.AddDate(0, 0, 1),
+			wantFin:   today.AddDate(0, 0, 2),
+		},
+		{
+			name:      "more than the budget",
+			studied:   45,
+			wantFirst: today.AddDate(0, 0, 1),
+			wantFin:   today.AddDate(0, 0, 2),
+		},
+		{
+			name:      "half the budget",
+			studied:   10,
+			wantToday: []path.SessionItem{{Key: "a", Title: "a", Minutes: 10, Part: 1, Parts: 2}},
+			wantFirst: today.AddDate(0, 0, 1),
+			wantFin:   today.AddDate(0, 0, 1),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := path.ScheduleWith(path.ScheduleInput{
+				Steps: []path.Step{openStep("a", 30)}, Budget: 20, Now: now, StudiedToday: tc.studied,
+			})
+			if !got.Today.Date.Equal(today) || !reflect.DeepEqual(got.Today.Items, tc.wantToday) {
+				t.Errorf("today = %+v, want items %+v", got.Today, tc.wantToday)
+			}
+			if len(got.Upcoming) == 0 || !got.Upcoming[0].Date.Equal(tc.wantFirst) {
+				t.Fatalf("upcoming = %+v, want first on %v", got.Upcoming, tc.wantFirst)
+			}
+			if !got.Finish.Equal(tc.wantFin) {
+				t.Errorf("Finish = %v, want %v", got.Finish, tc.wantFin)
+			}
+			total := got.Today.Minutes
+			for _, u := range got.Upcoming {
+				total += u.Minutes
+			}
+			if total != 30 {
+				t.Errorf("planned %d minutes, want 30", total)
+			}
+		})
+	}
+	// With the budget used up, a's 30 minutes start tomorrow, split 20+10.
+	got := path.ScheduleWith(path.ScheduleInput{Steps: []path.Step{openStep("a", 30)}, Budget: 20, Now: now, StudiedToday: 20})
+	want := []path.SessionItem{{Key: "a", Title: "a", Minutes: 20, Part: 1, Parts: 2}}
+	if !got.Upcoming[0].Date.Equal(today.AddDate(0, 0, 1)) || !reflect.DeepEqual(got.Upcoming[0].Items, want) {
+		t.Errorf("first upcoming = %+v, want %+v tomorrow", got.Upcoming[0], want)
+	}
+}
+
+func TestScheduleHugePathIsBounded(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 30, 0, 0, time.UTC)
+	today := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	steps := make([]path.Step, 1000)
+	for i := range steps {
+		steps[i] = openStep(fmt.Sprintf("s%d", i), 5770) // 288.5 days each at 20 min/day
+	}
+	in := path.ScheduleInput{Steps: steps, Budget: 20, Now: now, StudiedToday: 5}
+	var got path.Plan
+	allocs := testing.AllocsPerRun(3, func() { got = path.ScheduleWith(in) })
+	if allocs > 5000 {
+		t.Errorf("%.0f allocations, want a bounded schedule", allocs)
+	}
+	if len(got.Upcoming) != path.MaxUpcoming {
+		t.Errorf("len(Upcoming) = %d, want %d", len(got.Upcoming), path.MaxUpcoming)
+	}
+	// 5 minutes studied today leave 15; total 5,770,000 minutes end on day
+	// ceil((5 + 5770000) / 20) - 1.
+	wantFin := today.AddDate(0, 0, (5+5770*1000+19)/20-1)
+	if !got.Finish.Equal(wantFin) {
+		t.Errorf("Finish = %v, want %v", got.Finish, wantFin)
+	}
+	first := got.Today.Items[0]
+	if first.Key != "s0" || first.Minutes != 15 || first.Part != 1 || first.Parts != 289 {
+		t.Errorf("first item = %+v, want s0 15 min part 1/289", first)
+	}
+	last := got.Upcoming[len(got.Upcoming)-1]
+	if !last.Date.Equal(today.AddDate(0, 0, path.MaxUpcoming)) || last.Minutes != 20 {
+		t.Errorf("last kept session = %+v", last)
+	}
+	// s0 spans [5, 5775): days 0..288; s1 spans [5775, 11545): days 288..577.
+	it := last.Items[0]
+	if it.Key != "s1" || it.Parts != 290 || it.Part != path.MaxUpcoming-288+1 {
+		t.Errorf("last kept item = %+v", it)
+	}
+}
+
+func TestScheduleWrapperMatchesScheduleWith(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 30, 0, 0, time.UTC)
+	steps := []path.Step{openStep("a", 15), openStep("b", 30)}
+	a := path.Schedule(steps, 20, time.Time{}, now, time.Time{})
+	b := path.ScheduleWith(path.ScheduleInput{Steps: steps, Budget: 20, Now: now})
+	if !reflect.DeepEqual(a, b) {
+		t.Errorf("Schedule = %+v, ScheduleWith = %+v", a, b)
 	}
 }
