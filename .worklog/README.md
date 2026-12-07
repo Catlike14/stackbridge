@@ -113,6 +113,6 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 
 ## Anything else
 
-- **How the agents worked:** Opus planned and reviewed. Each plan task went to a fresh Sonnet implementer, then a fresh reviewer (Opus for the agent chain and advisor), with fix rounds until clean. A final whole-repo review on Opus found 3 important issues, all fixed before submission. Codex reviewed the design adversarially on day 4.
-- **Known limitations:** single user, no auth. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. One intermediate commit (`ed8a5ac`) doesn't compile on its own; the next commit fixes it, and history was not rewritten.
+- **How the agents worked:** Opus planned and reviewed. Each plan task went to a fresh Sonnet implementer, then a fresh reviewer (Opus for the agent chain and advisor), with fix rounds until clean. A final whole-repo review on Opus found 3 important issues, all fixed before submission. Codex reviewed adversarially twice: the design on day 4, and the finished code at the end (10 important findings, fixed in two rounds and re-checked by Codex; a few rare races are left as known limitations).
+- **Known limitations:** single user, no auth. Progress inside a step split across days isn't saved, so the next session restarts at part 1. The `codex` provider runs in a read-only sandbox that can still read local files. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. One intermediate commit (`ed8a5ac`) doesn't compile on its own; the next commit fixes it, and history was not rewritten.
 - **Next:** agent-generated topics for skills without a curriculum, an API-key provider, path history view.
