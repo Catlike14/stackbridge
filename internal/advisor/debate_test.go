@@ -18,7 +18,7 @@ func TestDebateDefend(t *testing.T) {
 	f := &fakeCompleter{out: `{"verdict":"defend","message":"b builds on a.","order":[]}`}
 	a, _ := newAdvisor(t, f)
 	res := a.Debate(context.Background(), phpProfile(), debateSteps(), "Why not start with c?")
-	if !res.AI || res.Value.Verdict != "defend" || res.Value.Order != nil && len(res.Value.Order) != 0 {
+	if !res.AI || res.Value.Verdict != "defend" || len(res.Value.Order) != 0 {
 		t.Fatalf("result = %+v", res)
 	}
 	if !strings.Contains(f.request().Prompt, "Why not start with c?") || strings.Contains(f.request().Prompt, "Secret Person") {
