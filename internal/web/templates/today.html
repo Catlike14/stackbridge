@@ -7,7 +7,8 @@
   </div>
   {{if .Plan.Today.Items}}
   <ul class="today-items">{{range .Plan.Today.Items}}
-    <li><span class="title">{{.Title}}</span>{{if gt .Parts 1}} <span class="badge muted">part {{.Part}}/{{.Parts}}</span>{{end}}<span class="mins">{{.Minutes}} min</span></li>{{end}}
+    <li><span class="title">{{.Title}}</span>{{if gt .Parts 1}} <span class="badge muted">part {{.Part}}/{{.Parts}}</span>{{end}}<span class="mins">{{.Minutes}} min</span>
+      <form class="inline" hx-post="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}/progress" action="/profiles/{{$.Profile.ID}}/steps/{{pathEscape .Key}}/progress" method="post"><input type="hidden" name="minutes" value="{{.Minutes}}"><button class="btn primary small" type="submit">Done</button></form></li>{{end}}
   </ul>
   {{else}}<p class="muted">Nothing left to do today. Nice work.</p>{{end}}
   {{if gt .Plan.MissedDays 0}}<p class="missed">You missed {{.Plan.MissedDays}} {{plural .Plan.MissedDays "day" "days"}} — the plan moved by {{.Plan.SlipDays}} {{plural .Plan.SlipDays "day" "days"}}, nothing was lost.</p>{{end}}

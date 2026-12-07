@@ -847,3 +847,174 @@ func TestRegenerateHonoursTopicsBudget(t *testing.T) {
 		t.Errorf("Regenerate took %v", time.Since(start))
 	}
 }
+
+// seedPathStep returns a profile with a path and the key of a todo step that
+// has been given the minutes (the step is rewritten in the store).
+func seedPathStep(t *testing.T, s *Service) (int64, path.Step) {
+	t.Helper()
+	ctx := context.Background()
+	id := mustCreate(t, s, phpDev())
+	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Regenerate(ctx, id, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range r.Path.Steps {
+		if st.Mode != path.Skip && st.Minutes >= 40 {
+			return id, st
+		}
+	}
+	t.Fatal("no step with at least 40 minutes")
+	return 0, path.Step{}
+}
+
+func kinds(t *testing.T, s *Service, id int64) []path.StudyKind {
+	t.Helper()
+	log, err := s.Store.StudyLog(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []path.StudyKind
+	for _, e := range log {
+		out = append(out, e.Kind)
+	}
+	return out
+}
+
+func TestCompletePart(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id, st := seedPathStep(t, s)
+	first := 20
+	got, err := s.CompletePart(ctx, id, st.Key, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != path.Todo || got.DoneMinutes != first || got.PartsDone != 1 {
+		t.Fatalf("after part 1: status %q done %d parts %d", got.Status, got.DoneMinutes, got.PartsDone)
+	}
+	got, err = s.CompletePart(ctx, id, st.Key, st.Minutes-first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != path.Done || got.DoneMinutes != st.Minutes || got.PartsDone != 2 {
+		t.Fatalf("after part 2: status %q done %d parts %d", got.Status, got.DoneMinutes, got.PartsDone)
+	}
+	if want := []path.StudyKind{path.StudyPart, path.StudyPart, path.StudyDone}; !slices.Equal(kinds(t, s, id), want) {
+		t.Errorf("log kinds = %v, want %v", kinds(t, s, id), want)
+	}
+	log, _ := s.Store.StudyLog(ctx, id)
+	if log[2].Minutes != 0 || log[0].Minutes != first {
+		t.Errorf("log minutes = %d, %d, %d", log[0].Minutes, log[1].Minutes, log[2].Minutes)
+	}
+}
+
+func TestCompletePartRejects(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id, st := seedPathStep(t, s)
+	tests := []struct {
+		name    string
+		key     string
+		minutes int
+		want    error
+	}{
+		{"zero minutes", st.Key, 0, profile.ErrInvalid},
+		{"negative minutes", st.Key, -5, profile.ErrInvalid},
+		{"over the remaining minutes", st.Key, st.Minutes + 1, profile.ErrInvalid},
+		{"unknown key", "nope", 5, store.ErrNotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := s.CompletePart(ctx, id, tc.key, tc.minutes); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+	if len(kinds(t, s, id)) != 0 {
+		t.Errorf("rejected calls were logged: %v", kinds(t, s, id))
+	}
+	if _, err := s.CompletePart(ctx, id, st.Key, st.Minutes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompletePart(ctx, id, st.Key, 1); !errors.Is(err, profile.ErrInvalid) {
+		t.Errorf("done step err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestSetStepStatusLogsStudy(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id, st := seedPathStep(t, s)
+	if _, err := s.CompletePart(ctx, id, st.Key, 15); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStepStatus(ctx, id, st.Key, path.Done); err != nil {
+		t.Fatal(err)
+	}
+	log, _ := s.Store.StudyLog(ctx, id)
+	if n := len(log); n != 2 || log[1].Kind != path.StudyDone || log[1].Minutes != st.Minutes-15 {
+		t.Fatalf("log = %+v, want done with %d minutes", log, st.Minutes-15)
+	}
+	if err := s.SetStepStatus(ctx, id, st.Key, path.Skipped); err != nil {
+		t.Fatal(err)
+	}
+	log, _ = s.Store.StudyLog(ctx, id)
+	if last := log[len(log)-1]; last.Kind != path.StudySkip || last.Minutes != 0 {
+		t.Errorf("last entry = %+v, want skip 0", last)
+	}
+}
+
+func TestUndoClearsProgress(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id, st := seedPathStep(t, s)
+	if _, err := s.CompletePart(ctx, id, st.Key, 15); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStepStatus(ctx, id, st.Key, path.Done); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStepStatus(ctx, id, st.Key, path.Todo); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.step(ctx, id, st.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.DoneMinutes != 0 || got.PartsDone != 0 || got.Status != path.Todo {
+		t.Errorf("step after undo = %+v", got)
+	}
+	if want := []path.StudyKind{path.StudyPart}; !slices.Equal(kinds(t, s, id), want) {
+		t.Errorf("log kinds = %v, want %v (part entries stay)", kinds(t, s, id), want)
+	}
+}
+
+func TestDashboardPlanUsesProgress(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id, st := seedPathStep(t, s)
+	before, err := s.Dashboard(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompletePart(ctx, id, st.Key, 10); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.Dashboard(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := func(d Dashboard) int {
+		n := d.Plan.Today.Minutes
+		for _, u := range d.Plan.Upcoming {
+			n += u.Minutes
+		}
+		return n
+	}
+	if total(after) != total(before)-10 {
+		t.Errorf("planned minutes %d -> %d, want 10 less", total(before), total(after))
+	}
+}

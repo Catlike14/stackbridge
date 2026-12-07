@@ -129,6 +129,7 @@ func (s *Store) loadPath(ctx context.Context, profileID int64, where string, arg
 	}
 	for i := range p.Steps {
 		p.Steps[i].DoneMinutes = prog[p.Steps[i].Key].Minutes
+		p.Steps[i].PartsDone = prog[p.Steps[i].Key].Parts
 	}
 	return p, nil
 }

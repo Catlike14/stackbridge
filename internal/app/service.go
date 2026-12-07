@@ -501,18 +501,74 @@ func (s *Service) step(ctx context.Context, id int64, key string) (path.Step, er
 }
 
 // SetStepStatus marks a step of the latest path done, skipped or to do again.
+// Marking done logs the minutes the step still had left and skipping logs 0.
+// Marking to do clears the step's progress and its done log entries; part
+// entries stay because that time was really studied.
 func (s *Service) SetStepStatus(ctx context.Context, id int64, key string, st path.Status) error {
-	if _, err := s.step(ctx, id, key); err != nil {
+	step, err := s.step(ctx, id, key)
+	if err != nil {
 		return err
 	}
+	now := s.now(ctx)
 	c := path.Completion{Key: key, Status: st}
 	if st != path.Todo {
-		c.At = s.now(ctx)
+		c.At = now
 	}
 	if err := s.Store.SetCompletion(ctx, id, c); err != nil {
 		return fmt.Errorf("setting step status: %w", err)
 	}
+	switch {
+	case st == path.Todo:
+		if err := s.Store.ClearProgress(ctx, id, key); err != nil {
+			return fmt.Errorf("clearing progress: %w", err)
+		}
+		if err := s.Store.DeleteStudyDone(ctx, id, key); err != nil {
+			return fmt.Errorf("clearing study log: %w", err)
+		}
+	case step.Status != st:
+		e := path.StudyEntry{Key: key, Kind: path.StudySkip, At: now}
+		if st == path.Done {
+			e.Kind, e.Minutes = path.StudyDone, max(0, step.Minutes-step.DoneMinutes)
+		}
+		if err := s.Store.LogStudy(ctx, id, e); err != nil {
+			return fmt.Errorf("logging study: %w", err)
+		}
+	}
 	return nil
+}
+
+// CompletePart records minutes studied on a step that is still to do. It
+// fails with profile.ErrInvalid when the step is not to do, minutes is not
+// positive or minutes exceed what the step has left. When nothing is left the
+// step becomes done.
+func (s *Service) CompletePart(ctx context.Context, id int64, key string, minutes int) (path.Step, error) {
+	step, err := s.step(ctx, id, key)
+	if err != nil {
+		return path.Step{}, err
+	}
+	left := max(0, step.Minutes-step.DoneMinutes)
+	switch {
+	case step.Status != path.Todo:
+		return path.Step{}, fmt.Errorf("%w: step %q is not to do", profile.ErrInvalid, key)
+	case minutes <= 0:
+		return path.Step{}, fmt.Errorf("%w: minutes must be positive", profile.ErrInvalid)
+	case minutes > left:
+		return path.Step{}, fmt.Errorf("%w: %d minutes is more than the %d left", profile.ErrInvalid, minutes, left)
+	}
+	now := s.now(ctx)
+	if _, err := s.Store.AddProgress(ctx, id, key, minutes, now); err != nil {
+		return path.Step{}, fmt.Errorf("adding progress: %w", err)
+	}
+	e := path.StudyEntry{Key: key, Kind: path.StudyPart, Minutes: minutes, At: now}
+	if err := s.Store.LogStudy(ctx, id, e); err != nil {
+		return path.Step{}, fmt.Errorf("logging study: %w", err)
+	}
+	if minutes == left {
+		if err := s.SetStepStatus(ctx, id, key, path.Done); err != nil {
+			return path.Step{}, err
+		}
+	}
+	return s.step(ctx, id, key)
 }
 
 // Dashboard gathers the profile, gaps and latest path with progress.

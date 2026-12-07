@@ -56,6 +56,9 @@ type Step struct {
 	// DoneMinutes is the study time recorded on the step so far. It is not
 	// stored with the step; the store fills it from Progress.
 	DoneMinutes int
+	// PartsDone counts the progress records added to the step so far. Like
+	// DoneMinutes it is filled by the store.
+	PartsDone int
 }
 
 // Path is a stored version of a learning path.

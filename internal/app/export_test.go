@@ -474,7 +474,7 @@ func TestExportImportProgressAndLog(t *testing.T) {
 	if !reflect.DeepEqual(got.Progress, e.Progress) || len(got.Progress) != 1 || got.Progress[0].Minutes != 45 || got.Progress[0].Parts != 2 {
 		t.Errorf("progress = %+v, want %+v", got.Progress, e.Progress)
 	}
-	if !reflect.DeepEqual(got.StudyLog, e.StudyLog) || len(got.StudyLog) != 2 {
+	if !reflect.DeepEqual(got.StudyLog, e.StudyLog) || len(got.StudyLog) != 4 { // 2 logged by the done and skip actions of the seed
 		t.Errorf("study log = %+v, want %+v", got.StudyLog, e.StudyLog)
 	}
 }

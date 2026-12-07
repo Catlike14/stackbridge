@@ -127,3 +127,28 @@ func TestScheduleMissedDaysMixedZones(t *testing.T) {
 		t.Errorf("SlipDays = %d, want 0 (finish %v)", plan.SlipDays, plan.Finish)
 	}
 }
+
+func TestScheduleUsesProgress(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 30, 0, 0, time.UTC)
+	st := openStep("a", 45)
+	st.DoneMinutes, st.PartsDone = 20, 1
+	got := path.Schedule([]path.Step{st}, 20, time.Time{}, now, time.Time{})
+	want := []path.SessionItem{{Key: "a", Title: "a", Minutes: 20, Part: 2, Parts: 3}}
+	if !reflect.DeepEqual(got.Today.Items, want) {
+		t.Errorf("today = %+v, want %+v", got.Today.Items, want)
+	}
+	wantNext := []path.SessionItem{{Key: "a", Title: "a", Minutes: 5, Part: 3, Parts: 3}}
+	if len(got.Upcoming) != 1 || !reflect.DeepEqual(got.Upcoming[0].Items, wantNext) {
+		t.Errorf("upcoming = %+v, want %+v", got.Upcoming, wantNext)
+	}
+}
+
+func TestScheduleClampsProgress(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 30, 0, 0, time.UTC)
+	st := openStep("a", 45)
+	st.DoneMinutes, st.PartsDone = 60, 3
+	got := path.Schedule([]path.Step{st}, 20, time.Time{}, now, time.Time{})
+	if len(got.Today.Items) != 0 || len(got.Upcoming) != 0 || got.Today.Minutes != 0 {
+		t.Errorf("plan = %+v, want nothing scheduled", got)
+	}
+}

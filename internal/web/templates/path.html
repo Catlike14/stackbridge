@@ -5,7 +5,7 @@
         <span class="muted">{{skillName .SkillID}} · {{levelName .Level}}</span>
         {{if isGenerated .Key}}<span class="badge accent">✨ AI topic</span>{{end}}
         {{if eq (printf "%s" .Mode) "shorten"}}<span class="badge warn">shorten</span>{{else if eq (printf "%s" .Mode) "skip"}}<span class="badge muted">skip</span>{{end}}
-        <span class="mins">{{if eq (printf "%s" .Mode) "skip"}}<s>{{minutes .BaseMinutes}}</s>{{else}}{{minutes .Minutes}}{{end}}</span>
+        <span class="mins">{{if eq (printf "%s" .Mode) "skip"}}<s>{{minutes .BaseMinutes}}</s>{{else}}{{if gt .DoneMinutes 0}}{{.DoneMinutes}} of {{end}}{{minutes .Minutes}}{{end}}</span>
       </div>
       {{if .Reason}}<div class="reason">{{.Reason}}{{if gt (saved .Step) 0}} — saved {{saved .Step}} min{{end}}</div>{{end}}
       <div class="step-actions">

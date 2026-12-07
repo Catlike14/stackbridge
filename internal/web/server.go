@@ -76,6 +76,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}", s.stepPage)
 	mux.HandleFunc("POST /profiles/{id}/debate", s.debatePage)
 	mux.HandleFunc("POST /profiles/{id}/order", s.orderPage)
+	mux.HandleFunc("POST /profiles/{id}/steps/{key}/progress", s.progressPage)
 	mux.HandleFunc("POST /profiles/{id}/steps/{key}/coach", s.coachPage)
 	if s.opts.Demo {
 		mux.HandleFunc("POST /demo/advance", s.demoAdvance)
@@ -111,6 +112,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/profiles/{id}/path", s.apiPath)
 	mux.HandleFunc("POST /api/v1/profiles/{id}/path", s.apiRegenerate)
 	mux.HandleFunc("PUT /api/v1/profiles/{id}/steps/{key}", s.apiStep)
+	mux.HandleFunc("POST /api/v1/profiles/{id}/steps/{key}/progress", s.apiProgress)
 	mux.HandleFunc("POST /api/v1/profiles/{id}/debate", s.apiDebate)
 	mux.HandleFunc("GET /api/v1/skills", s.apiSkills)
 	mux.HandleFunc("DELETE /api/v1/skills/{id}/topics", s.apiDeleteTopics)

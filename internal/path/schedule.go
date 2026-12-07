@@ -36,7 +36,9 @@ type Plan struct {
 
 // Schedule packs the open, non-skipped steps into daily sessions of budget
 // minutes (20 when budget <= 0), starting today in now's location. Steps are
-// split across days when they exceed the remaining budget. MissedDays and
+// split across days when they exceed the remaining budget. Only the minutes
+// not yet done (Minutes - DoneMinutes, never negative) are planned, and part
+// numbers continue after PartsDone. MissedDays and
 // SlipDays are 0 when lastActive or plannedFinish are zero. lastActive and
 // plannedFinish (usually stored in UTC) are converted to now's location before
 // taking calendar days, so all dates are compared in one zone.
@@ -53,30 +55,35 @@ func Schedule(steps []Step, budget int, lastActive, now, plannedFinish time.Time
 		sessions = append(sessions, cur)
 		cur = Session{Date: today.AddDate(0, 0, len(sessions))}
 	}
-	var parts [][]loc // item locations of each split step
+	type split struct {
+		locs  []loc
+		total int
+	}
+	var parts []split // item locations of each split step
 	for _, s := range steps {
-		if s.Status != Todo || s.Mode == Skip || s.Minutes <= 0 {
+		left := max(0, s.Minutes-s.DoneMinutes)
+		if s.Status != Todo || s.Mode == Skip || left <= 0 {
 			continue
 		}
 		var locs []loc
-		for left := s.Minutes; left > 0; {
+		for left > 0 {
 			n := min(left, budget-cur.Minutes)
 			locs = append(locs, loc{len(sessions), len(cur.Items)})
-			cur.Items = append(cur.Items, SessionItem{Key: s.Key, Title: s.Title, Minutes: n, Part: len(locs)})
+			cur.Items = append(cur.Items, SessionItem{Key: s.Key, Title: s.Title, Minutes: n, Part: s.PartsDone + len(locs)})
 			cur.Minutes += n
 			left -= n
 			if cur.Minutes == budget {
 				flush()
 			}
 		}
-		parts = append(parts, locs)
+		parts = append(parts, split{locs, s.PartsDone + len(locs)})
 	}
 	if len(cur.Items) > 0 {
 		sessions = append(sessions, cur)
 	}
-	for _, locs := range parts {
-		for _, l := range locs {
-			sessions[l.session].Items[l.item].Parts = len(locs)
+	for _, p := range parts {
+		for _, l := range p.locs {
+			sessions[l.session].Items[l.item].Parts = p.total
 		}
 	}
 

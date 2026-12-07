@@ -448,6 +448,17 @@ func (s *server) stepPage(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
+func (s *server) progressPage(w http.ResponseWriter, r *http.Request) {
+	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
+		minutes, err := formInt(r, "minutes", "minutes")
+		if err != nil {
+			return outcome{}, err
+		}
+		_, err = s.svc.CompletePart(ctx, id, r.PathValue("key"), minutes)
+		return outcome{}, err
+	})(w, r)
+}
+
 func (s *server) orderPage(w http.ResponseWriter, r *http.Request) {
 	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
 		base, err := formInt(r, "base", "base version")
