@@ -24,6 +24,12 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - A plain Done on a step with progress keeps the recorded progress.
+- Today's study budget accounts for the study already done today.
+- Missed days agree with the streak, and study log entries dated in the future are ignored.
+- Progress updates are atomic, so concurrent requests no longer lose minutes.
+- The calendar and the dashboard stay bounded for very large paths.
+- HTML pages and fragments are sent with `Cache-Control: private, no-store`, and every response
+  with `Referrer-Policy: no-referrer`, so the calendar token is not cached or leaked.
 
 ## [0.2.0] - self-hosting release (untagged)
 

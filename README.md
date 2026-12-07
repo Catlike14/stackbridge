@@ -241,7 +241,8 @@ docker compose exec stackbridge /stackbridge backup /data/backup.db
 the destination and publishes it atomically. It refuses to overwrite an existing file. Upgrades run numbered migrations when the app
 starts, so an older database is upgraded in place: stop the app, back up, start the new version.
 A profile can also be exported as JSON (`format_version` 1), imported again, or deleted from the
-profile page and the API.
+profile page and the API. An import keeps progress, the study log and the latest path, but the
+path version history starts again at v1.
 
 ## JSON API
 
