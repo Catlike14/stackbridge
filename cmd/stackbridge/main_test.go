@@ -3,6 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Catlike14/stackbridge/internal/agent"
@@ -48,5 +53,66 @@ func TestRunHelp(t *testing.T) {
 	}
 	if !bytes.Contains(out.Bytes(), []byte("-addr")) {
 		t.Errorf("usage missing flags: %q", out.String())
+	}
+}
+
+func noEnv(string) string { return "" }
+
+func TestRunVersion(t *testing.T) {
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"version"}, noEnv, &out); err != nil {
+		t.Fatalf("run version: %v", err)
+	}
+	if strings.TrimSpace(out.String()) == "" {
+		t.Error("version printed nothing")
+	}
+}
+
+func TestRunBackup(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "src.db")
+	dst := filepath.Join(dir, "copy.db")
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"-db", db, "-seed", "-seed-only"}, noEnv, &out); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	if err := run(context.Background(), []string{"backup", "-db", db, dst}, noEnv, &out); err != nil {
+		t.Fatalf("run backup: %v", err)
+	}
+	if fi, err := os.Stat(dst); err != nil || fi.Size() == 0 {
+		t.Errorf("backup file: %v, %v", fi, err)
+	}
+	if err := run(context.Background(), []string{"backup", "-db", db, dst}, noEnv, &out); err == nil {
+		t.Error("second backup to the same file succeeded")
+	}
+	if err := run(context.Background(), []string{"backup", "-db", db}, noEnv, &out); err == nil {
+		t.Error("backup without DEST succeeded")
+	}
+}
+
+func TestRunHealthcheck(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		wantErr bool
+	}{
+		{"ok", http.StatusOK, false},
+		{"unhealthy", http.StatusInternalServerError, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/healthz" {
+					t.Errorf("path = %q", r.URL.Path)
+				}
+				w.WriteHeader(tt.status)
+			}))
+			defer srv.Close()
+			addr := strings.TrimPrefix(srv.URL, "http://")
+			err := run(context.Background(), []string{"healthcheck", "-addr", addr}, noEnv, &bytes.Buffer{})
+			if (err != nil) != tt.wantErr {
+				t.Errorf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
 	}
 }

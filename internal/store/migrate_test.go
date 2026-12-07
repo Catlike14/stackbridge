@@ -1,0 +1,115 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Catlike14/stackbridge/internal/path"
+)
+
+func migrationCount(t *testing.T) int {
+	t.Helper()
+	ms, err := loadMigrations()
+	if err != nil {
+		t.Fatalf("loadMigrations: %v", err)
+	}
+	return len(ms)
+}
+
+func TestMigrateFresh(t *testing.T) {
+	s := open(t)
+	got, err := s.SchemaVersion(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := migrationCount(t); got != want || want == 0 {
+		t.Errorf("SchemaVersion = %d, want %d", got, want)
+	}
+}
+
+func TestMigrateV01Database(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "v01.db")
+	old, err := os.ReadFile("testdata/v01_schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		string(old),
+		`INSERT INTO profiles VALUES (1, 'Ada', 5, 2, 'role', 'backend engineer', 60, '2026-01-01T00:00:00.000000000Z')`,
+		`INSERT INTO profile_skills VALUES (1, 2, 4), (1, 9, 3)`,
+		`INSERT INTO paths VALUES (1, 1, 1, 'rules', 'rules', NULL, '2026-01-01T00:00:00.000000000Z')`,
+		`INSERT INTO steps VALUES (1, 0, 'k1', 2, 'T', 1, 30, 30, 'learn', 'r', 0, '', '[]', 0)`,
+		`INSERT INTO completions VALUES (1, 'k1', 'done', '2026-01-02T00:00:00.000000000Z')`,
+	}
+	for _, q := range stmts {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("seeding v0.1 database: %v\n%s", err, q)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(ctx, file)
+	if err != nil {
+		t.Fatalf("Open v0.1 database: %v", err)
+	}
+	defer s.Close()
+	if v, err := s.SchemaVersion(ctx); err != nil || v != migrationCount(t) {
+		t.Errorf("SchemaVersion = %d, %v, want %d", v, err, migrationCount(t))
+	}
+	p, err := s.Profile(ctx, 1)
+	if err != nil || p.Name != "Ada" || len(p.Skills) != 2 {
+		t.Errorf("Profile = %+v, %v", p, err)
+	}
+	pa, err := s.LatestPath(ctx, 1)
+	if err != nil || len(pa.Steps) != 1 {
+		t.Errorf("LatestPath = %+v, %v", pa, err)
+	}
+	cs, err := s.Completions(ctx, 1)
+	if err != nil || len(cs) != 1 || cs[0].Status != path.Done {
+		t.Errorf("Completions = %+v, %v", cs, err)
+	}
+}
+
+func TestBackup(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	if err := s.SetCompletion(ctx, p.ID, path.Completion{Key: "k", Status: path.Done, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "backup.db")
+	if err := s.Backup(ctx, dst); err != nil {
+		t.Fatalf("Backup: %v", err)
+	}
+	b, err := Open(ctx, dst)
+	if err != nil {
+		t.Fatalf("opening backup: %v", err)
+	}
+	defer b.Close()
+	got, err := b.Profile(ctx, p.ID)
+	if err != nil || got.Name != p.Name {
+		t.Errorf("backup Profile = %+v, %v", got, err)
+	}
+	if err := s.Backup(ctx, dst); !errors.Is(err, ErrExists) {
+		t.Errorf("second Backup err = %v, want ErrExists", err)
+	}
+}
+
+func TestPing(t *testing.T) {
+	s := open(t)
+	if err := s.Ping(context.Background()); err != nil {
+		t.Errorf("Ping: %v", err)
+	}
+}

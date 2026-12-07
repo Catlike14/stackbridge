@@ -1,10 +1,11 @@
 BIN := bin/stackbridge
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 PKG := ./...
 
 .PHONY: build run seed test race lint fmt smoke integration tidy
 
 build:
-	go build -o $(BIN) ./cmd/stackbridge
+	go build -ldflags "-X main.version=$(VERSION)" -o $(BIN) ./cmd/stackbridge
 
 run: build
 	STACKBRIDGE_DEMO=1 ./$(BIN) -seed

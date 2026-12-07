@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -73,21 +75,137 @@ func detectProviders(spec, claudeModel, codexModel string) []agent.Completer {
 	return ps
 }
 
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+// buildVersion returns the release version, falling back to the module
+// version recorded by the Go toolchain for development builds.
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return version
+}
+
+// run dispatches to a subcommand; without one it serves.
 func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
-	fs := flag.NewFlagSet("stackbridge", flag.ContinueOnError)
-	addr := fs.String("addr", envOr(getenv, "STACKBRIDGE_ADDR", ":8080"), "listen address")
-	dbPath := fs.String("db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
-	seed := fs.Bool("seed", false, "create the demo profile if missing")
-	seedOnly := fs.Bool("seed-only", false, "seed the demo profile and exit")
-	// Parse errors are returned and printed once by main; usage only for -h.
+	if len(args) > 0 {
+		switch args[0] {
+		case "serve":
+			return serve(ctx, args[1:], getenv, stdout)
+		case "version":
+			fmt.Fprintln(stdout, "stackbridge", buildVersion())
+			return nil
+		case "backup":
+			return backup(ctx, args[1:], getenv, stdout)
+		case "healthcheck":
+			return healthcheck(ctx, args[1:], getenv, stdout)
+		}
+	}
+	return serve(ctx, args, getenv, stdout)
+}
+
+// newFlagSet returns a FlagSet whose parse errors are returned (and printed
+// once by main) rather than printed by the flag package.
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	return fs
+}
+
+// parseFlags parses args and prints usage to stdout for -h.
+func parseFlags(fs *flag.FlagSet, args []string, usage string, stdout io.Writer) (help bool, err error) {
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(stdout)
-			fmt.Fprintln(stdout, "Usage: stackbridge [flags]")
+			fmt.Fprintln(stdout, "Usage: "+usage)
 			fs.PrintDefaults()
-			return nil
+			return true, nil
 		}
+		return false, err
+	}
+	return false, nil
+}
+
+// serveOptions are the flags of the serve command.
+type serveOptions struct {
+	addr, dbPath   string
+	seed, seedOnly bool
+}
+
+// parseServeFlags reads the serve flags; it is the single place that defines them.
+func parseServeFlags(args []string, getenv getenvFunc, stdout io.Writer) (opts serveOptions, help bool, err error) {
+	fs := newFlagSet("stackbridge serve")
+	fs.StringVar(&opts.addr, "addr", envOr(getenv, "STACKBRIDGE_ADDR", ":8080"), "listen address")
+	fs.StringVar(&opts.dbPath, "db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
+	fs.BoolVar(&opts.seed, "seed", false, "create the demo profile if missing")
+	fs.BoolVar(&opts.seedOnly, "seed-only", false, "seed the demo profile and exit")
+	help, err = parseFlags(fs, args, "stackbridge [serve] [flags]", stdout)
+	return opts, help, err
+}
+
+// backup copies the database to a new file.
+func backup(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
+	fs := newFlagSet("stackbridge backup")
+	dbPath := fs.String("db", envOr(getenv, "STACKBRIDGE_DB", "stackbridge.db"), "SQLite database file")
+	help, err := parseFlags(fs, args, "stackbridge backup [-db FILE] DEST", stdout)
+	if err != nil || help {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: stackbridge backup [-db FILE] DEST")
+	}
+	dst := fs.Arg(0)
+	if _, err := os.Stat(*dbPath); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	st, err := store.Open(ctx, *dbPath)
+	if err != nil {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	defer st.Close()
+	if err := st.Backup(ctx, dst); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "backup written to", dst)
+	return nil
+}
+
+// healthcheck succeeds when the server at -addr answers GET /healthz with 200.
+func healthcheck(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
+	fs := newFlagSet("stackbridge healthcheck")
+	addr := fs.String("addr", envOr(getenv, "STACKBRIDGE_ADDR", ":8080"), "server address")
+	help, err := parseFlags(fs, args, "stackbridge healthcheck [-addr ADDR]", stdout)
+	if err != nil || help {
+		return err
+	}
+	host := *addr
+	if strings.HasPrefix(host, ":") {
+		host = "127.0.0.1" + host
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+"/healthz", nil)
+	if err != nil {
+		return fmt.Errorf("building request: %w", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("healthcheck: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer) error {
+	opts, help, err := parseServeFlags(args, getenv, stdout)
+	if err != nil || help {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(stdout, nil))
@@ -104,7 +222,7 @@ func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer
 	if err != nil {
 		return fmt.Errorf("loading catalog: %w", err)
 	}
-	st, err := store.Open(ctx, *dbPath)
+	st, err := store.Open(ctx, opts.dbPath)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
 	}
@@ -135,26 +253,26 @@ func run(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writer
 	demo := getenv("STACKBRIDGE_DEMO") == "1"
 	svc := &app.Service{Store: st, Graph: graph, Catalog: cat, Advisor: adv, Demo: demo, Log: log}
 
-	if *seed || *seedOnly {
+	if opts.seed || opts.seedOnly {
 		id, err := svc.Seed(ctx)
 		if err != nil {
 			return fmt.Errorf("seeding: %w", err)
 		}
 		log.Info("demo profile ready", "id", id)
-		if *seedOnly {
+		if opts.seedOnly {
 			return nil
 		}
 	}
 
 	srv := &http.Server{
-		Addr:              *addr,
+		Addr:              opts.addr,
 		Handler:           web.NewServer(svc, faults, demo, log),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      writeTimeout,
 	}
 	errc := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", *addr)
+		log.Info("listening", "addr", opts.addr)
 		errc <- srv.ListenAndServe()
 	}()
 	select {
