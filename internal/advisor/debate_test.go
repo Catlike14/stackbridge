@@ -1,0 +1,72 @@
+package advisor
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/Catlike14/stackbridge/internal/path"
+)
+
+func debateSteps() []path.Step {
+	a, b, c := step("a", 30, false), step("b", 30, false), step("c", 30, false)
+	b.Requires = []string{"a"}
+	return []path.Step{a, b, c}
+}
+
+func TestDebateDefend(t *testing.T) {
+	f := &fakeCompleter{out: `{"verdict":"defend","message":"b builds on a.","order":[]}`}
+	a, _ := newAdvisor(t, f)
+	res := a.Debate(context.Background(), phpProfile(), debateSteps(), "Why not start with c?")
+	if !res.AI || res.Value.Verdict != "defend" || res.Value.Order != nil && len(res.Value.Order) != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	if !strings.Contains(f.request().Prompt, "Why not start with c?") || strings.Contains(f.request().Prompt, "Secret Person") {
+		t.Errorf("prompt = %s", f.request().Prompt)
+	}
+}
+
+func TestDebateReorder(t *testing.T) {
+	a, _ := newAdvisor(t, &fakeCompleter{out: `{"verdict":"reorder","message":"c first.","order":["c","a","b"]}`})
+	res := a.Debate(context.Background(), phpProfile(), debateSteps(), "c first")
+	if !res.AI || len(res.Value.Order) != 3 || res.Value.Order[0] != "c" {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestDebateReorderMustBePermutation(t *testing.T) {
+	for name, out := range map[string]string{
+		"missing":             `{"verdict":"reorder","message":"m","order":["c","a"]}`,
+		"unknown":             `{"verdict":"reorder","message":"m","order":["c","a","zzz"]}`,
+		"duplicate":           `{"verdict":"reorder","message":"m","order":["c","a","a"]}`,
+		"breaks prerequisite": `{"verdict":"reorder","message":"m","order":["b","a","c"]}`,
+		"defend with order":   `{"verdict":"defend","message":"m","order":["a","b","c"]}`,
+		"bad verdict":         `{"verdict":"maybe","message":"m","order":[]}`,
+		"empty message":       `{"verdict":"defend","message":"","order":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := newAdvisor(t, &fakeCompleter{out: out})
+			res := a.Debate(context.Background(), phpProfile(), debateSteps(), "x")
+			if res.AI {
+				t.Error("accepted")
+			}
+			if res.Value.Verdict != "defend" || res.Value.Message == "" {
+				t.Errorf("fallback = %+v", res.Value)
+			}
+		})
+	}
+}
+
+func TestDebateFallbackDefends(t *testing.T) {
+	a, rec := newAdvisor(t, nil)
+	res := a.Debate(context.Background(), phpProfile(), debateSteps(), "x")
+	if res.AI || res.Value.Verdict != "defend" || len(res.Value.Order) != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	if !strings.Contains(res.Value.Message, "Title a comes before Title b because Title b builds on it") {
+		t.Errorf("message = %q", res.Value.Message)
+	}
+	if len(rec.fallbacks()) != 1 {
+		t.Error("no fallback run")
+	}
+}
