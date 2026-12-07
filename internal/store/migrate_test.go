@@ -229,3 +229,27 @@ func TestBackupFileExistingTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyExclusive(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	if err := os.WriteFile(src, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "dst")
+	if err := copyExclusive(src, dst); err != nil {
+		t.Fatalf("copyExclusive: %v", err)
+	}
+	if b, err := os.ReadFile(dst); err != nil || string(b) != "data" {
+		t.Fatalf("dst = %q, %v", b, err)
+	}
+	if err := os.WriteFile(src, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyExclusive(src, dst); !errors.Is(err, ErrExists) {
+		t.Fatalf("second copy err = %v, want ErrExists", err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "data" {
+		t.Fatalf("existing dst changed to %q", b)
+	}
+}

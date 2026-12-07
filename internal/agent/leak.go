@@ -10,13 +10,16 @@ import (
 const (
 	leakWindow    = 20
 	minLeakWindow = 6
+	minSecretLen  = 16
 )
 
 // leaksKey reports whether s contains a leakWindow-long fragment of key or of
 // its base64 or URL-encoded forms, so provider-controlled text that echoes a
-// credential is never shown or stored. An empty key never leaks.
+// credential is never shown or stored. Keys shorter than minSecretLen never leak.
 func leaksKey(s, key string) bool {
-	if key == "" || s == "" {
+	// Short placeholder keys (e.g. "ollama" for a local server) are not
+	// secrets, and matching them would hide useful upstream diagnostics.
+	if len(key) < minSecretLen || s == "" {
 		return false
 	}
 	forms := []string{key, url.QueryEscape(key), url.PathEscape(key)}

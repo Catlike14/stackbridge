@@ -16,6 +16,8 @@ services:
       # Required: compose refuses to start without a password. Set it in .env.
       STACKBRIDGE_PASSWORD: ${STACKBRIDGE_PASSWORD:?set STACKBRIDGE_PASSWORD in .env}
     restart: unless-stopped
+    # Longer than the server's 10 s shutdown grace, so in-flight AI calls can finish.
+    stop_grace_period: 20s
 
 volumes:
   stackbridge-data:

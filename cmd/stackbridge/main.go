@@ -200,7 +200,7 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	}
 	log := newLogger(stdout, cfg)
 	if warnPlainHTTP(cfg.Addr, cfg.Password, cfg.CookieSecure) {
-		log.Warn("the password and session cookie travel over plain HTTP on a non-loopback address; serve behind an HTTPS reverse proxy and set STACKBRIDGE_COOKIE_SECURE=1", "addr", cfg.Addr)
+		log.Warn("listening on a non-loopback address over plain HTTP; if other machines can reach this port, serve it behind an HTTPS reverse proxy and set STACKBRIDGE_COOKIE_SECURE=1 (expected inside a container published on 127.0.0.1)", "addr", cfg.Addr)
 	}
 	if cfg.Password == "" && cfg.AllowNoAuth {
 		log.Warn("no STACKBRIDGE_PASSWORD set; anyone who can reach the server has full access", "addr", cfg.Addr)

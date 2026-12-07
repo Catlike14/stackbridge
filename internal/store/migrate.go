@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -177,7 +178,40 @@ func vacuumTo(ctx context.Context, db *sql.DB, dst string) error {
 		if errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("%w: %s", ErrExists, dst)
 		}
-		return fmt.Errorf("publishing backup %s: %w", dst, err)
+		// Some filesystems (FAT, exFAT, some network and FUSE mounts) have no
+		// hard links; fall back to an exclusive create and a copy.
+		if err := copyExclusive(tmp, dst); err != nil {
+			return fmt.Errorf("publishing backup %s: %w", dst, err)
+		}
 	}
 	return nil
+}
+
+// copyExclusive copies src to a new file dst, failing with ErrExists if dst
+// already exists. A partial dst is removed on error.
+func copyExclusive(src, dst string) (err error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %s", ErrExists, dst)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			os.Remove(dst)
+		}
+	}()
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
 }
