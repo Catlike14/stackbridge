@@ -5,7 +5,7 @@
   {{if and (eq .Reply.Verdict "reorder") .Titles}}
   <p><strong>Proposed order</strong></p>
   <ol>{{range .Titles}}<li>{{.}}</li>{{end}}</ol>
-  <form hx-post="/profiles/{{.ID}}/order" method="post" hx-target="#dash" hx-swap="outerHTML">
+  <form hx-post="/profiles/{{.ID}}/order" action="/profiles/{{.ID}}/order" method="post" hx-target="#dash" hx-swap="outerHTML">
     <input type="hidden" name="base" value="{{.Base}}">
     {{range .Reply.Order}}<input type="hidden" name="order" value="{{.}}">{{end}}
     <button class="btn primary" type="submit">Accept new order</button>

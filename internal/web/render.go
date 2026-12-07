@@ -123,7 +123,9 @@ func statusFor(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, store.ErrStale):
 		return http.StatusConflict
-	case errors.Is(err, errBadRequest), errors.As(err, &tooBig):
+	case errors.As(err, &tooBig):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, errBadRequest):
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
@@ -135,6 +137,13 @@ var errBadRequest = errors.New("bad request")
 // userMessage is the error text shown to users; internal errors stay generic.
 func userMessage(err error) string {
 	switch statusFor(err) {
+	case http.StatusRequestEntityTooLarge:
+		return "Request body too large."
+	case http.StatusBadRequest:
+		if errors.Is(err, errBadRequest) {
+			return strings.TrimPrefix(err.Error(), errBadRequest.Error()+": ")
+		}
+		return "Bad request."
 	case http.StatusInternalServerError:
 		return "Something went wrong on our side."
 	case http.StatusConflict:

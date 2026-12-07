@@ -368,3 +368,23 @@ func TestSetStepStatus(t *testing.T) {
 		t.Errorf("completions = %v, %v", cs, err)
 	}
 }
+
+func TestReadMethods(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
+	ps, err := s.Profiles(ctx)
+	if err != nil || len(ps) != 1 || ps[0].ID != id {
+		t.Fatalf("Profiles = %v, %v", ps, err)
+	}
+	p, err := s.Profile(ctx, id)
+	if err != nil || p.Name != "Dev" {
+		t.Fatalf("Profile = %+v, %v", p, err)
+	}
+	if _, err := s.Profile(ctx, id+99); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("unknown profile err = %v", err)
+	}
+	if _, err := s.Step(ctx, id, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Step without path err = %v", err)
+	}
+}

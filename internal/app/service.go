@@ -350,6 +350,29 @@ func (s *Service) Coach(ctx context.Context, id int64, key string) (advisor.Resu
 	return s.Advisor.Coach(ctx, p, st), nil
 }
 
+// Profiles lists all profiles.
+func (s *Service) Profiles(ctx context.Context) ([]profile.Profile, error) {
+	ps, err := s.Store.Profiles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing profiles: %w", err)
+	}
+	return ps, nil
+}
+
+// Profile loads one profile.
+func (s *Service) Profile(ctx context.Context, id int64) (profile.Profile, error) {
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return profile.Profile{}, fmt.Errorf("loading profile: %w", err)
+	}
+	return p, nil
+}
+
+// Step returns one step of the latest path by key.
+func (s *Service) Step(ctx context.Context, id int64, key string) (path.Step, error) {
+	return s.step(ctx, id, key)
+}
+
 // Runs lists the most recent agent runs.
 func (s *Service) Runs(ctx context.Context, limit int) ([]agent.Run, error) {
 	runs, err := s.Store.Runs(ctx, limit)

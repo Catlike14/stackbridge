@@ -178,9 +178,110 @@ func TestHTMXPartial(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "<html") || !strings.Contains(rec.Body.String(), "Gap analysis") {
 		t.Errorf("expected a partial with the gaps section, got %.200s", rec.Body)
 	}
-	rec = f.do("POST", idPath(id, "/gaps"), form, nil)
+	if !strings.Contains(rec.Body.String(), "Docker") {
+		t.Errorf("added gap missing from partial")
+	}
+	if !hasGap(t, f, id, "Docker") {
+		t.Errorf("gap not stored")
+	}
+}
+
+func hasGap(t *testing.T, f *fixture, id int64, name string) bool {
+	t.Helper()
+	d, err := f.svc.Dashboard(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range d.Gaps {
+		if g.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNoJSFormFallback(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	rec := f.do("POST", idPath(id, "/gaps"), url.Values{"skill": {"Docker"}, "level": {"3"}}.Encode(), nil)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != idPath(id, "") {
 		t.Errorf("non-HX = %d -> %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if !hasGap(t, f, id, "Docker") {
+		t.Errorf("gap not added without JS")
+	}
+	// every hx-post form must carry the same action for the no-JS path
+	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	for _, m := range regexp.MustCompile(`<form[^>]*>`).FindAllString(b, -1) {
+		if strings.Contains(m, "hx-post=") && !strings.Contains(m, "action=") {
+			t.Errorf("form without action: %s", m)
+		}
+	}
+}
+
+func TestEscapesProfileName(t *testing.T) {
+	f := newFixture(t, false)
+	id, err := f.svc.CreateProfile(context.Background(), profile.Profile{Name: "<script>alert(1)</script>", DailyMinutes: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := f.do("GET", idPath(id, ""), "", nil).Body.String()
+	if strings.Contains(b, "<script>alert") || !strings.Contains(b, "&lt;script&gt;") {
+		t.Errorf("profile name not escaped")
+	}
+}
+
+func TestBodyTooLarge413(t *testing.T) {
+	f := newFixture(t, false)
+	big := `{"name":"` + strings.Repeat("a", 2<<20) + `"}`
+	if rec := f.do("POST", "/api/v1/profiles", big, nil); rec.Code != 413 {
+		t.Errorf("json = %d", rec.Code)
+	}
+	if rec := f.do("POST", "/profiles", "name="+strings.Repeat("a", 2<<20), nil); rec.Code != 413 {
+		t.Errorf("form = %d", rec.Code)
+	}
+	rec := f.do("POST", "/api/v1/profiles", `{"name": nope}`, nil)
+	if rec.Code != 400 || strings.Contains(rec.Body.String(), "character") {
+		t.Errorf("bad json = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestJSONDeleteGap(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	base := "/api/v1/profiles/" + itoa(id)
+	if rec := f.do("POST", base+"/gaps", `{"skill_id":13,"level":4}`, nil); rec.Code/100 != 2 {
+		t.Fatalf("add = %d %s", rec.Code, rec.Body)
+	}
+	d, _ := f.svc.Dashboard(context.Background(), id)
+	var name string
+	for _, g := range d.Gaps {
+		if g.SkillID == 13 {
+			name = g.Name
+		}
+	}
+	if name == "" {
+		t.Fatal("gap 13 not added")
+	}
+	if rec := f.do("DELETE", base+"/gaps/13", "", nil); rec.Code != 204 && rec.Code != 200 {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
+	}
+	if hasGap(t, f, id, name) {
+		t.Errorf("gap still present after DELETE")
+	}
+}
+
+func TestStepStatusChanges(t *testing.T) {
+	f := newFixture(t, false)
+	id := f.seed(t)
+	key := firstStepKey(t, f, id)
+	rec := f.do("POST", idPath(id, "/steps/"+key), "status=done", map[string]string{"HX-Request": "true"})
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	d, _ := f.svc.Dashboard(context.Background(), id)
+	if d.Path.Steps[0].Status != "done" {
+		t.Errorf("step status = %q", d.Path.Steps[0].Status)
 	}
 }
 

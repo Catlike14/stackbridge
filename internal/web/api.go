@@ -253,7 +253,11 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		return fmt.Errorf("%w: invalid JSON body: %w", errBadRequest, err)
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return err
+		}
+		return fmt.Errorf("%w: invalid JSON body", errBadRequest)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%w: unexpected data after JSON body", errBadRequest)
@@ -262,7 +266,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 }
 
 func (s *server) apiListProfiles(w http.ResponseWriter, r *http.Request) {
-	ps, err := s.svc.Store.Profiles(r.Context())
+	ps, err := s.svc.Profiles(r.Context())
 	if err != nil {
 		s.apiFail(w, r, err)
 		return
@@ -295,7 +299,7 @@ func (s *server) apiGetProfile(w http.ResponseWriter, r *http.Request) {
 		s.apiFail(w, r, err)
 		return
 	}
-	p, err := s.svc.Store.Profile(r.Context(), id)
+	p, err := s.svc.Profile(r.Context(), id)
 	if err != nil {
 		s.apiFail(w, r, err)
 		return
@@ -311,7 +315,7 @@ func (s *server) apiUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	var cur profile.Profile
 	if err == nil {
-		cur, err = s.svc.Store.Profile(r.Context(), id)
+		cur, err = s.svc.Profile(r.Context(), id)
 	}
 	if err == nil {
 		p := in.profile(cur.Goal)

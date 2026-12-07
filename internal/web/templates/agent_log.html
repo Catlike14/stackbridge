@@ -2,7 +2,7 @@
 <section class="card">
   <h2>Fault injection</h2>
   <p class="muted">Force every AI call to fail so you can watch the rule-based fallback take over. Current mode: <strong>{{if .Mode}}{{.Mode}}{{else}}none{{end}}</strong>.</p>
-  <form hx-post="/agent/fault" method="post" class="inline">
+  <form hx-post="/agent/fault" action="/agent/fault" method="post" class="inline">
     <label class="radio"><input type="radio" name="mode" value="" {{if eq (printf "%s" .Mode) ""}}checked{{end}}> none</label>
     <label class="radio"><input type="radio" name="mode" value="error" {{if eq (printf "%s" .Mode) "error"}}checked{{end}}> error</label>
     <label class="radio"><input type="radio" name="mode" value="timeout" {{if eq (printf "%s" .Mode) "timeout"}}checked{{end}}> timeout</label>

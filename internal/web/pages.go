@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,10 +60,9 @@ type badge struct {
 }
 
 func (v dashView) Badge() badge {
-	return badge{
-		Source: v.Path.Source, Provider: v.Path.Provider, Fallback: v.Fallback,
-		RetryURL: "/profiles/" + itoa(v.Profile.ID) + "/path", Base: v.Path.Version,
-	}
+	b := newBadge(v.Path.Source == "ai", v.Path.Provider, v.Fallback)
+	b.RetryURL, b.Base = "/profiles/"+itoa(v.Profile.ID)+"/path", v.Path.Version
+	return b
 }
 
 type debateView struct {
@@ -171,7 +171,11 @@ func (s *server) mutate(act func(ctx context.Context, id int64, r *http.Request)
 			return
 		}
 		if !isHX(r) {
-			http.Redirect(w, r, "/profiles/"+itoa(id), http.StatusSeeOther)
+			target := "/profiles/" + itoa(id)
+			if out.notice != "" {
+				target += "?notice=" + url.QueryEscape(out.notice)
+			}
+			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
 		}
 		v, err := s.dashView(r.Context(), id)
@@ -196,7 +200,7 @@ func (s *server) dashView(ctx context.Context, id int64) (dashView, error) {
 }
 
 func (s *server) profilesPage(w http.ResponseWriter, r *http.Request) {
-	ps, err := s.svc.Store.Profiles(r.Context())
+	ps, err := s.svc.Profiles(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -217,6 +221,7 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	v.Notice = r.URL.Query().Get("notice")
 	s.draw(w, r, http.StatusOK, "dashboard", v)
 }
 
@@ -299,7 +304,7 @@ func (s *server) createProfilePage(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) updateProfilePage(w http.ResponseWriter, r *http.Request) {
 	s.mutate(func(ctx context.Context, id int64, r *http.Request) (outcome, error) {
-		cur, err := s.svc.Store.Profile(ctx, id)
+		cur, err := s.svc.Profile(ctx, id)
 		if err != nil {
 			return outcome{}, err
 		}
@@ -376,7 +381,10 @@ func (s *server) regeneratePage(w http.ResponseWriter, r *http.Request) {
 			base = n
 		}
 		res, err := s.svc.Regenerate(ctx, id, base, truthy(r.FormValue("ai")))
-		return outcome{fallback: res.Fallback}, err
+		if res.Fallback != "" {
+			return outcome{fallback: res.Fallback, notice: "AI unavailable — " + res.Fallback + ". Showing rule-based result."}, err
+		}
+		return outcome{}, err
 	})(w, r)
 }
 
@@ -413,10 +421,14 @@ func (s *server) orderPage(w http.ResponseWriter, r *http.Request) {
 
 // aiBadge converts an advisor result's provenance into a badge.
 func aiBadge[T any](res advisor.Result[T]) badge {
-	if res.AI {
-		return badge{Source: "ai", Provider: res.Provider}
+	return newBadge(res.AI, res.Provider, res.Fallback)
+}
+
+func newBadge(ai bool, provider, fallback string) badge {
+	if ai {
+		return badge{Source: "ai", Provider: provider}
 	}
-	return badge{Source: "rules", Fallback: res.Fallback}
+	return badge{Source: "rules", Fallback: fallback}
 }
 
 func (s *server) debatePage(w http.ResponseWriter, r *http.Request) {
@@ -432,12 +444,16 @@ func (s *server) debatePage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	res, err := s.svc.Debate(r.Context(), id, msg)
+	d, err := s.svc.Dashboard(r.Context(), id)
+	if err == nil && !d.HasPath {
+		err = fmt.Errorf("%w: no learning path yet", profile.ErrInvalid)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	latest, err := s.svc.Store.LatestPath(r.Context(), id)
+	latest := d.Path
+	res, err := s.svc.Debate(r.Context(), id, msg)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -458,19 +474,17 @@ func (s *server) coachPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
+	step, err := s.svc.Step(r.Context(), id, key)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	res, err := s.svc.Coach(r.Context(), id, key)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	v := coachView{Card: res.Value, Badge: aiBadge(res)}
-	if latest, err := s.svc.Store.LatestPath(r.Context(), id); err == nil {
-		for _, st := range latest.Steps {
-			if st.Key == key {
-				v.Step = st
-			}
-		}
-	}
+	v := coachView{Step: step, Card: res.Value, Badge: aiBadge(res)}
 	s.draw(w, r, http.StatusOK, "coach", v)
 }
 
