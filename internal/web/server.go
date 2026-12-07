@@ -68,6 +68,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /profiles/import", s.importProfilePage)
 	mux.HandleFunc("POST /profiles/{id}/delete", s.deleteProfilePage)
 	mux.HandleFunc("GET /profiles/{id}", s.dashboardPage)
+	mux.HandleFunc("GET /profiles/{id}/journey", s.journeyPage)
 	mux.HandleFunc("POST /profiles/{id}", s.updateProfilePage)
 	mux.HandleFunc("POST /profiles/{id}/goal", s.goalPage)
 	mux.HandleFunc("POST /profiles/{id}/gaps", s.addGapPage)

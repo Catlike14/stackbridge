@@ -1,0 +1,50 @@
+{{define "content"}}
+<p class="crumbs"><a href="/profiles/{{.ProfileID}}">← Back to your plan</a></p>
+<h1 class="journey-title">Your journey</h1>
+{{if not .HasPath}}
+<section class="card"><p class="empty-journey">No journey yet. Generate a path to start.</p>
+<p><a class="btn primary" href="/profiles/{{.ProfileID}}">Go to your plan</a></p></section>
+{{else}}
+{{template "tiles" .Journey}}
+
+<section class="card journey-card">
+  <h2>The trail</h2>
+  <ol class="trail">
+    {{range .Stages}}<li class="stage {{.State}}">
+      <span class="node" aria-hidden="true">{{if eq (printf "%s" .State) "cleared"}}✓{{else}}{{.Finished}}/{{.Steps}}{{end}}</span>
+      <span class="stage-title">{{.Title}}</span>
+      {{if eq (printf "%s" .State) "cleared"}}<span class="stage-sub">Cleared{{if .Cleared}} {{.Cleared}}{{end}}</span>
+      {{else if eq (printf "%s" .State) "current"}}<span class="here">You are here</span>
+      <span class="stage-sub">{{.Finished}}/{{.Steps}} steps · {{.Left}} min left</span>
+      <progress class="bar" max="{{.Minutes}}" value="{{.MinutesDone}}">{{.MinutesDone}} of {{.Minutes}} min</progress>
+      {{else}}<span class="stage-sub">{{.Steps}} {{plural .Steps "step" "steps"}}</span>{{end}}
+    </li>{{end}}
+    <li class="stage finish{{if .AllClear}} cleared{{end}}">
+      <span class="node" aria-hidden="true">🏁</span>
+      <span class="stage-title">Finish line</span>
+      <span class="stage-sub">{{if .AllClear}}Path complete!{{else if .Finish}}Finish ≈ {{.Finish}}{{else}}Keep going{{end}}</span>
+    </li>
+  </ol>
+</section>
+
+<section class="card">
+  <h2>Milestones <span class="badge muted">{{milestonesAchieved .Journey}}/{{len .Milestones}}</span></h2>
+  <ul class="milestones">
+    {{range .Milestones}}<li class="milestone {{if .Achieved}}achieved{{else}}locked{{end}}">
+      <span class="m-icon" aria-hidden="true">{{if .Achieved}}{{.Icon}}{{else}}🔒{{end}}</span>
+      <span class="m-body"><strong>{{.Title}}</strong>
+      <span class="m-sub">{{if .Achieved}}{{.Date}}{{else}}{{.Hint}}{{end}}</span></span>
+    </li>{{end}}
+  </ul>
+</section>
+
+<section class="card">
+  <h2>History</h2>
+  {{if .Days}}{{range .Days}}<h3 class="day">{{.Label}}</h3>
+  <ul class="history">{{range .Events}}
+    <li><span class="h-icon" aria-hidden="true">{{.Icon}}</span><span class="h-text">{{.Text}}</span><span class="h-time muted">{{.Time}}</span></li>{{end}}
+  </ul>{{end}}
+  {{else}}<p class="muted">Nothing yet.</p>{{end}}
+</section>
+{{end}}
+{{end}}

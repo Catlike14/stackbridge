@@ -30,6 +30,7 @@ var staticFS embed.FS
 var pageFiles = map[string]string{
 	"profiles":  "profiles.html",
 	"dashboard": "dashboard.html",
+	"journey":   "journey.html",
 	"agent":     "agent.html",
 	"settings":  "settings.html",
 	"error":     "error.html",
@@ -50,8 +51,11 @@ func newRenderer(svc *app.Service) (*renderer, error) {
 		"stepCtx": func(v dashView, st path.Step) stepView {
 			return stepView{Step: st, PID: v.Profile.ID, IsNext: v.HasNext && v.Next.Key == st.Key}
 		},
-		"plural":  plural,
-		"minutes": minutes,
+		"plural":             plural,
+		"studied":            studied,
+		"stagesCleared":      stagesCleared,
+		"milestonesAchieved": milestonesAchieved,
+		"minutes":            minutes,
 		"skillName": func(id int) string {
 			if s, ok := svc.Graph.Skill(id); ok {
 				return s.Name

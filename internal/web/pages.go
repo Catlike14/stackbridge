@@ -14,6 +14,7 @@ import (
 	"github.com/Catlike14/stackbridge/internal/agent"
 	"github.com/Catlike14/stackbridge/internal/app"
 	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/journey"
 	"github.com/Catlike14/stackbridge/internal/path"
 	"github.com/Catlike14/stackbridge/internal/profile"
 	"github.com/Catlike14/stackbridge/internal/skillgraph"
@@ -58,6 +59,8 @@ type dashView struct {
 	Fallback string
 	// FeedURL is the calendar subscription URL shown in the Today card.
 	FeedURL string
+	// Journey feeds the strip at the top of the path card.
+	Journey journey.Journey
 }
 
 // badge describes where an AI-assisted result came from.
@@ -227,6 +230,9 @@ func (s *server) dashView(r *http.Request, id int64) (dashView, error) {
 		return dashView{}, err
 	}
 	v.FeedURL = s.feedURL(r, tok)
+	if v.Journey, err = s.svc.Journey(ctx, id); err != nil {
+		return dashView{}, err
+	}
 	if s.opts.Demo && d.ClockOffset > 0 {
 		v.Simulated = d.Today.Format("Mon 2 Jan")
 	}
@@ -278,6 +284,9 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.Notice = r.URL.Query().Get("notice")
+	if strings.HasPrefix(v.Notice, "🎉") || strings.HasPrefix(v.Notice, "🏅") {
+		v.NoticeKind = kindCelebrate
+	}
 	s.draw(w, r, http.StatusOK, "dashboard", v)
 }
 
@@ -555,7 +564,9 @@ func (s *server) stepPage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return outcome{}, err
 		}
-		return outcome{}, s.svc.SetStepStatus(ctx, id, r.PathValue("key"), st)
+		return s.celebrate(ctx, id, func() error {
+			return s.svc.SetStepStatus(ctx, id, r.PathValue("key"), st)
+		})
 	})(w, r)
 }
 
@@ -565,8 +576,10 @@ func (s *server) progressPage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return outcome{}, err
 		}
-		_, err = s.svc.CompletePart(ctx, id, r.PathValue("key"), minutes)
-		return outcome{}, err
+		return s.celebrate(ctx, id, func() error {
+			_, err := s.svc.CompletePart(ctx, id, r.PathValue("key"), minutes)
+			return err
+		})
 	})(w, r)
 }
 
