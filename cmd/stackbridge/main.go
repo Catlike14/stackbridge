@@ -278,6 +278,7 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 		if auth, err = web.NewAuth(ctx, cfg.Password, st); err != nil {
 			return fmt.Errorf("setting up login: %w", err)
 		}
+		auth.SecureCookies = cfg.CookieSecure
 	}
 	srv := &http.Server{
 		Addr: cfg.Addr,

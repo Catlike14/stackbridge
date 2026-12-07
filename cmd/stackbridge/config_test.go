@@ -101,3 +101,12 @@ func TestNewLogger(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigCookieSecure(t *testing.T) {
+	for val, want := range map[string]bool{"": false, "0": false, "1": true} {
+		c, err := loadConfig(nil, envMap(map[string]string{"STACKBRIDGE_COOKIE_SECURE": val}))
+		if err != nil || c.CookieSecure != want {
+			t.Errorf("value %q: CookieSecure = %v, err %v", val, c.CookieSecure, err)
+		}
+	}
+}

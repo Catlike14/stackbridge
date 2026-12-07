@@ -30,6 +30,7 @@ type config struct {
 	MaxConcurrent       int
 	Password            string
 	AllowNoAuth         bool
+	CookieSecure        bool
 	Demo                bool
 	FaultInjection      bool
 	LLMFault            agent.FaultMode
@@ -60,6 +61,7 @@ func loadConfig(args []string, getenv getenvFunc) (config, error) {
 	c.CodexModel = getenv("STACKBRIDGE_MODEL_CODEX")
 	c.Password = getenv("STACKBRIDGE_PASSWORD")
 	c.AllowNoAuth = getenv("STACKBRIDGE_ALLOW_NO_AUTH") == "1"
+	c.CookieSecure = getenv("STACKBRIDGE_COOKIE_SECURE") == "1"
 	c.Demo = getenv("STACKBRIDGE_DEMO") == "1"
 	c.FaultInjection = getenv("STACKBRIDGE_FAULT_INJECTION") == "1"
 	if c.LLMFault, err = parseFault(getenv("STACKBRIDGE_LLM_FAULT")); err != nil {

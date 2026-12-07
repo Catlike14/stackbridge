@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -10,7 +11,9 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -300,5 +303,198 @@ func TestNoInlineScriptOrStyle(t *testing.T) {
 	rec := f.do("GET", "/fragments/empty", "", hx)
 	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
 		t.Errorf("empty fragment: %d %q", rec.Code, rec.Body)
+	}
+}
+
+func TestPasswordChangeRevokesSessions(t *testing.T) {
+	f := newFixture(t, false)
+	ctx := context.Background()
+	a, err := NewAuth(ctx, "password-A", f.svc.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := a.newCookieValue()
+	b, err := NewAuth(ctx, "password-B", f.svc.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(a.Secret) != string(b.Secret) {
+		t.Fatal("secrets differ")
+	}
+	if !a.validCookie(cookie) {
+		t.Fatal("cookie invalid for its own password")
+	}
+	f.h = NewServer(f.svc, Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Auth: b})
+	rec := f.do("GET", "/", "", map[string]string{"Cookie": sessionCookieName + "=" + cookie})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("old cookie accepted: %d", rec.Code)
+	}
+}
+
+func TestExtendedExpiryRejected(t *testing.T) {
+	f := newFixture(t, false)
+	a, _ := NewAuth(context.Background(), "pw", f.svc.Store)
+	_, sig, _ := strings.Cut(a.newCookieValue(), ".")
+	far := strconv.FormatInt(time.Now().Add(10*365*24*time.Hour).Unix(), 10)
+	forged := base64.RawURLEncoding.EncodeToString([]byte(far)) + "." + sig
+	if a.validCookie(forged) {
+		t.Fatal("forged expiry accepted")
+	}
+}
+
+func TestAuthZeroValueIsSafe(t *testing.T) {
+	a := &Auth{Password: "x", Secret: []byte("short")}
+	if a.newCookieValue() != "" || a.validCookie("a.b") {
+		t.Error("short secret accepted")
+	}
+	a.Secret = make([]byte, 32)
+	if !a.reserve("k") { // nil fails map must not panic
+		t.Error("first reserve refused")
+	}
+	if !a.validCookie(a.newCookieValue()) {
+		t.Error("valid cookie rejected")
+	}
+}
+
+func TestLoginLimiterConcurrent(t *testing.T) {
+	f := authFixture(t, nil)
+	const n = 20
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	codes := make(chan int, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			codes <- login(f, "bad").Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+	var evaluated, limited int
+	for c := range codes {
+		switch c {
+		case http.StatusUnauthorized:
+			evaluated++
+		case http.StatusTooManyRequests:
+			limited++
+		}
+	}
+	if evaluated != loginFailLimit || limited != n-loginFailLimit {
+		t.Fatalf("evaluated %d limited %d", evaluated, limited)
+	}
+}
+
+func TestLoginSuccessClearsCounter(t *testing.T) {
+	f := authFixture(t, nil)
+	for range 4 {
+		login(f, "bad")
+	}
+	if rec := login(f, testPassword); rec.Code != http.StatusSeeOther {
+		t.Fatalf("login %d", rec.Code)
+	}
+	for i := range 5 {
+		if rec := login(f, "bad"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d after success: %d", i, rec.Code)
+		}
+	}
+}
+
+func TestClientKeyIPv6Prefix(t *testing.T) {
+	key := func(addr string) string {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = addr
+		return clientKey(r)
+	}
+	if key("[2001:db8:1:2::1]:5") != key("[2001:db8:1:2:ffff::9]:6") {
+		t.Error("same /64 keyed differently")
+	}
+	if key("[2001:db8:1:2::1]:5") == key("[2001:db8:1:3::1]:5") {
+		t.Error("different /64 keyed the same")
+	}
+	if key("10.0.0.1:5") != "10.0.0.1" {
+		t.Errorf("v4 key %q", key("10.0.0.1:5"))
+	}
+}
+
+func TestLimiterBounded(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	a := &Auth{Password: "x", Secret: make([]byte, 32), Now: func() time.Time { return now }}
+	for i := range maxTrackedClients + 1 {
+		if !a.reserve("c" + strconv.Itoa(i)) {
+			t.Fatalf("refused at %d", i)
+		}
+	}
+	if a.reserve("new") {
+		t.Fatal("new client accepted over the cap")
+	}
+	if !a.reserve("c0") {
+		t.Fatal("known client refused")
+	}
+	now = now.Add(2 * loginFailWindow)
+	if !a.reserve("new") {
+		t.Fatal("not accepted after the sweep")
+	}
+	if len(a.fails) > 2 {
+		t.Errorf("map not swept: %d", len(a.fails))
+	}
+}
+
+func TestBasicAuthRateLimited(t *testing.T) {
+	f := authFixture(t, nil)
+	get := func(pass string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/api/v1/skills", nil)
+		req.SetBasicAuth("u", pass)
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := range loginFailLimit {
+		if rec := get("bad"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d", i, rec.Code)
+		}
+	}
+	rec := get(testPassword)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("got %d retry-after %q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+}
+
+func TestSecureCookie(t *testing.T) {
+	f := newFixture(t, false)
+	a, _ := NewAuth(context.Background(), testPassword, f.svc.Store)
+	a.SecureCookies = true
+	f.h = NewServer(f.svc, Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Auth: a})
+	if c := sessionCookie(login(f, testPassword)); c == nil || !c.Secure {
+		t.Fatalf("cookie %+v", c)
+	}
+	g := authFixture(t, nil)
+	if c := sessionCookie(login(g, testPassword)); c == nil || c.Secure {
+		t.Fatalf("plain HTTP cookie %+v", c)
+	}
+	req := httptest.NewRequest("POST", "https://example.com/login", strings.NewReader("password="+testPassword))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	g.h.ServeHTTP(rec, req)
+	if c := sessionCookie(rec); c == nil || !c.Secure {
+		t.Fatalf("TLS cookie %+v", c)
+	}
+}
+
+func TestAllowlistPathTricks(t *testing.T) {
+	f := authFixture(t, nil)
+	for _, p := range []string{"/static/../profiles/1", "/healthz/x", "/login/", "//profiles/1", "/static/%2e%2e/profiles/1"} {
+		req := httptest.NewRequest("GET", "http://example.com/", nil)
+		req.URL.Path, req.URL.RawPath, req.RequestURI = p, "", p
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "Skill profile") {
+			t.Errorf("%s served the dashboard unauthenticated", p)
+		}
+		if rec.Code == http.StatusOK && !strings.HasPrefix(p, "/static/") {
+			t.Errorf("%s answered 200", p)
+		}
 	}
 }

@@ -23,6 +23,8 @@ const (
 	secretSettingKey  = "session_secret"
 	loginFailLimit    = 5
 	loginFailWindow   = time.Minute
+	maxTrackedClients = 10000
+	minSecretLen      = 32
 	basicRealm        = `Basic realm="stackbridge"`
 )
 
@@ -41,6 +43,9 @@ type Auth struct {
 	Secret []byte
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+	// SecureCookies marks the session cookie Secure even on plain HTTP, for
+	// use behind a TLS-terminating reverse proxy.
+	SecureCookies bool
 
 	mu    sync.Mutex
 	fails map[string][]time.Time
@@ -49,7 +54,7 @@ type Auth struct {
 // NewAuth returns an Auth for password. It loads the session secret from
 // secrets, generating and storing a 32-byte one on first start.
 func NewAuth(ctx context.Context, password string, secrets SecretStore) (*Auth, error) {
-	a := &Auth{Password: password, fails: map[string][]time.Time{}}
+	a := &Auth{Password: password}
 	hexSecret, err := secrets.Setting(ctx, secretSettingKey)
 	if err != nil {
 		return nil, fmt.Errorf("loading session secret: %w", err)
@@ -69,6 +74,8 @@ func NewAuth(ctx context.Context, password string, secrets SecretStore) (*Auth, 
 	return a, nil
 }
 
+func (a *Auth) secureCookies() bool { return a != nil && a.SecureCookies }
+
 func (a *Auth) enabled() bool { return a != nil && a.Password != "" }
 
 func (a *Auth) now() time.Time {
@@ -78,20 +85,32 @@ func (a *Auth) now() time.Time {
 	return time.Now()
 }
 
+// sign MACs expiry with a key derived from the secret and the password, so
+// changing the password invalidates every existing session.
 func (a *Auth) sign(expiry string) string {
-	m := hmac.New(sha256.New, a.Secret)
+	pw := sha256.Sum256([]byte(a.Password))
+	k := hmac.New(sha256.New, a.Secret)
+	k.Write(pw[:])
+	m := hmac.New(sha256.New, k.Sum(nil))
 	m.Write([]byte(expiry))
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// newCookieValue returns a signed session value that expires after sessionTTL.
+// newCookieValue returns a signed session value that expires after sessionTTL,
+// or "" when the secret is too short to be safe.
 func (a *Auth) newCookieValue() string {
+	if len(a.Secret) < minSecretLen {
+		return ""
+	}
 	exp := strconv.FormatInt(a.now().Add(sessionTTL).Unix(), 10)
 	return base64.RawURLEncoding.EncodeToString([]byte(exp)) + "." + a.sign(exp)
 }
 
 // validCookie reports whether v is a correctly signed, unexpired session value.
 func (a *Auth) validCookie(v string) bool {
+	if len(a.Secret) < minSecretLen {
+		return false
+	}
 	enc, sig, ok := strings.Cut(v, ".")
 	if !ok {
 		return false
@@ -114,68 +133,101 @@ func (a *Auth) checkPassword(p string) bool {
 	return subtle.ConstantTimeCompare(x[:], y[:]) == 1
 }
 
-// limited reports whether ip has used up its failed attempts in the window.
-func (a *Auth) limited(ip string) bool {
+// reserve counts an attempt for key before the password is compared, so
+// concurrent guesses cannot exceed the limit. It reports false when the client
+// is over the limit or the table is full. A successful login calls clear.
+func (a *Auth) reserve(key string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return len(a.recent(ip)) >= loginFailLimit
+	if a.fails == nil {
+		a.fails = map[string][]time.Time{}
+	}
+	if len(a.fails) > maxTrackedClients {
+		for k := range a.fails {
+			a.recent(k)
+		}
+		if _, known := a.fails[key]; len(a.fails) > maxTrackedClients && !known {
+			return false
+		}
+	}
+	recent := a.recent(key)
+	if len(recent) >= loginFailLimit {
+		return false
+	}
+	a.fails[key] = append(recent, a.now())
+	return true
 }
 
-// recent returns the failures of ip inside the window, dropping older ones.
+// clear forgets the failures of key after a successful login.
+func (a *Auth) clear(key string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.fails, key)
+}
+
+// recent returns the attempts of key inside the window, dropping older ones.
 // The caller holds a.mu.
-func (a *Auth) recent(ip string) []time.Time {
+func (a *Auth) recent(key string) []time.Time {
 	cutoff := a.now().Add(-loginFailWindow)
-	kept := a.fails[ip][:0]
-	for _, t := range a.fails[ip] {
+	kept := a.fails[key][:0]
+	for _, t := range a.fails[key] {
 		if t.After(cutoff) {
 			kept = append(kept, t)
 		}
 	}
 	if len(kept) == 0 {
-		delete(a.fails, ip)
+		delete(a.fails, key)
 		return nil
 	}
-	a.fails[ip] = kept
+	a.fails[key] = kept
 	return kept
 }
 
-func (a *Auth) fail(ip string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.fails[ip] = append(a.recent(ip), a.now())
-}
-
-// clientIP is the host of the peer address; forwarding headers are not trusted.
-func clientIP(r *http.Request) string {
+// clientKey is the limiter key of the peer: its host, with IPv6 addresses
+// reduced to their /64 prefix. Forwarding headers are not trusted.
+func clientKey(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() != nil {
+		return host
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
-// authorized reports whether r carries a valid cookie, or, for the API,
-// valid Basic credentials. Failed Basic attempts count against the limiter.
-func (a *Auth) authorized(r *http.Request) bool {
+// authStatus is the outcome of checking a request's credentials.
+type authStatus int
+
+const (
+	authDenied authStatus = iota
+	authOK
+	authLimited
+)
+
+// authorized checks r for a valid cookie or, for the API, valid Basic
+// credentials. Basic attempts go through the login limiter.
+func (a *Auth) authorized(r *http.Request) authStatus {
 	if c, err := r.Cookie(sessionCookieName); err == nil && a.validCookie(c.Value) {
-		return true
+		return authOK
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
-		return false
+		return authDenied
 	}
 	_, pass, ok := r.BasicAuth()
 	if !ok {
-		return false
+		return authDenied
 	}
-	ip := clientIP(r)
-	if a.limited(ip) {
-		return false
+	key := clientKey(r)
+	if !a.reserve(key) {
+		return authLimited
 	}
 	if a.checkPassword(pass) {
-		return true
+		a.clear(key)
+		return authOK
 	}
-	a.fail(ip)
-	return false
+	return authDenied
 }
 
 func isPublic(p string) bool {
@@ -185,11 +237,19 @@ func isPublic(p string) bool {
 // middleware enforces the login on every route except the public ones.
 func (a *Auth) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !a.enabled() || isPublic(r.URL.Path) || a.authorized(r) {
+		if !a.enabled() || isPublic(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		st := a.authorized(r)
+		if st == authOK {
 			next.ServeHTTP(w, r)
 			return
 		}
 		switch {
+		case st == authLimited:
+			w.Header().Set("Retry-After", strconv.Itoa(int(loginFailWindow.Seconds())))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts"})
 		case strings.HasPrefix(r.URL.Path, "/api/"):
 			w.Header().Set("WWW-Authenticate", basicRealm)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
@@ -227,8 +287,8 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	ip := clientIP(r)
-	if a.limited(ip) {
+	key := clientKey(r)
+	if !a.reserve(key) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(loginFailWindow.Seconds())))
 		s.drawLogin(w, r, http.StatusTooManyRequests, "Too many failed attempts. Try again in a minute.")
 		return
@@ -239,14 +299,19 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !a.checkPassword(r.PostFormValue("password")) {
-		a.fail(ip)
 		s.drawLogin(w, r, http.StatusUnauthorized, "Incorrect password.")
 		return
 	}
+	a.clear(key)
+	value := a.newCookieValue()
+	if value == "" {
+		s.fail(w, r, fmt.Errorf("session secret too short"))
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookieName, Value: a.newCookieValue(), Path: "/",
+		Name: sessionCookieName, Value: value, Path: "/",
 		MaxAge: int(sessionTTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil,
+		Secure: r.TLS != nil || a.SecureCookies,
 	})
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -254,7 +319,7 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil || s.opts.Auth.secureCookies(),
 	})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
