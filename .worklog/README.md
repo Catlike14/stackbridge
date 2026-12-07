@@ -87,6 +87,30 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Commits:** _filled in as we go_
 - **Looking back:** _end of build_
 
+### D7. Daily sessions that absorb missed days instead of a fixed calendar
+
+- **When:** day 4
+- **Area:** architecture
+- **Context:** The brief suggests "a path that fits into the 20 minutes before standup and still works after a day you missed".
+- **Options considered:** store a fixed calendar per path and mark missed sessions red; recompute sessions from "today" on every view, splitting long steps across days.
+- **Choice:** `path.Schedule` is a pure function of (open steps, daily budget, last activity, now, planned finish). It fills today's session first, splits long steps into parts, and reports missed days and how many days the finish date slipped.
+- **Why:** nothing to migrate when the path changes, trivially testable with an injected clock, and a demo can "skip a day" by moving the clock. Trade-off: no history of past sessions.
+- **Agent's role:** The agent proposed the pure function, with greedy filling added (a session is always full) so a 20-minute slot is never half empty.
+- **Commits:** _filled in as we go_
+- **Looking back:** _end of build_
+
+### D8. An agent that argues about the order, bounded by prerequisites
+
+- **When:** day 4
+- **Area:** agent setup
+- **Context:** The brief suggests "an agent that argues with you about the order of the steps".
+- **Options considered:** free-form chat; the model returns a verdict, either defend (with reasons) or reorder (a full permutation of open steps), validated against prerequisites.
+- **Choice:** verdict + message + order, strictly validated (a permutation, prerequisites first, an identical order becomes "defend"). The user must accept a reorder; accepting saves a new path version with a diff.
+- **Why:** the model can disagree with the user, but it cannot produce an order that breaks the curriculum. When it fails, the rule fallback cites a real prerequisite pair or says the order follows gap priority. Trade-off: less conversational than a chat.
+- **Agent's role:** A task reviewer caught the first fallback claiming dependencies that didn't exist; the agent fixed it to cite only real prerequisite pairs.
+- **Commits:** _filled in as we go_
+- **Looking back:** _end of build_
+
 ## Anything else
 
 _End of build._
