@@ -12,6 +12,10 @@ Capabilities:
 4. Versioned learning path with transfer-aware shortening or skipping of known topics.
 5. Progress tracking, path diff between versions, and an agent run log.
 
+| Dashboard | Agent log and fault injection |
+|---|---|
+| ![Dashboard with an AI-adjusted learning path](docs/img/dashboard.png) | ![Agent run log with fallbacks](docs/img/agent-log.png) |
+
 ## Stack
 
 Go 1.26, standard library `net/http` + `html/template` + htmx, SQLite via `modernc.org/sqlite`
