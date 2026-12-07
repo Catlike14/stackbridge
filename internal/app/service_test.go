@@ -1141,6 +1141,27 @@ func TestStepShortenedBelowProgress(t *testing.T) {
 	}
 }
 
+func TestFutureActivityDoesNotHideMissedDays(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	s.Demo = true
+	id, st := seedPathStep(t, s)
+	future := s.Clock().AddDate(5, 0, 0)
+	if err := s.Store.LogStudy(ctx, id, path.StudyEntry{Key: st.Key, Kind: path.StudyPart, Minutes: 5, At: future}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SetCompletion(ctx, id, path.Completion{Key: "other", Status: path.Skipped, At: future}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceDay(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Dashboard(ctx, id)
+	if err != nil || d.Plan.MissedDays != 1 {
+		t.Errorf("MissedDays = %d, %v, want 1 (future activity ignored)", d.Plan.MissedDays, err)
+	}
+}
+
 func TestMissedDaysCountStudyLog(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(t)

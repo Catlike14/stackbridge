@@ -338,7 +338,8 @@ func TestLastStudyAndMinutesBetween(t *testing.T) {
 	s := open(t)
 	p := newProfile(t, s)
 	t0 := time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC)
-	if last, err := s.LastStudyAt(ctx, p.ID); err != nil || !last.IsZero() {
+	far := t0.AddDate(10, 0, 0)
+	if last, err := s.LastStudyAt(ctx, p.ID, far); err != nil || !last.IsZero() {
 		t.Fatalf("LastStudyAt on empty log = %v, %v", last, err)
 	}
 	for _, e := range []path.StudyEntry{
@@ -352,9 +353,13 @@ func TestLastStudyAndMinutesBetween(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	last, err := s.LastStudyAt(ctx, p.ID)
+	last, err := s.LastStudyAt(ctx, p.ID, far)
 	if err != nil || !last.Equal(t0.Add(24*time.Hour)) {
 		t.Errorf("LastStudyAt = %v, %v, want %v", last, err, t0.Add(24*time.Hour))
+	}
+	// Entries after until are ignored.
+	if last, err = s.LastStudyAt(ctx, p.ID, t0.Add(12*time.Hour)); err != nil || !last.Equal(t0.Add(2*time.Hour)) {
+		t.Errorf("LastStudyAt(until) = %v, %v, want %v", last, err, t0.Add(2*time.Hour))
 	}
 	n, err := s.StudyMinutesBetween(ctx, p.ID, t0, t0.Add(24*time.Hour))
 	if err != nil || n != 15 {

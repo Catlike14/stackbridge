@@ -532,13 +532,15 @@ func (s *Service) plan(ctx context.Context, p profile.Profile, latest path.Path,
 	if err != nil {
 		return path.Plan{}, fmt.Errorf("loading completions: %w", err)
 	}
+	// Activity after now (imported or from a reset demo clock) is ignored, so
+	// it can't hide missed days.
 	lastActive := latest.CreatedAt
 	for _, c := range cs {
-		if c.At.After(lastActive) {
+		if c.At.After(lastActive) && !c.At.After(now) {
 			lastActive = c.At
 		}
 	}
-	studied, err := s.Store.LastStudyAt(ctx, p.ID)
+	studied, err := s.Store.LastStudyAt(ctx, p.ID, now)
 	if err != nil {
 		return path.Plan{}, fmt.Errorf("loading last study: %w", err)
 	}

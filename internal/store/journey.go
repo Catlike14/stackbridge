@@ -94,12 +94,13 @@ func (s *Store) RecordPart(ctx context.Context, profileID int64, key string, min
 }
 
 // LastStudyAt returns the time of the latest part or done entry of a
-// profile's study log, or the zero time when there is none.
-func (s *Store) LastStudyAt(ctx context.Context, profileID int64) (time.Time, error) {
+// profile's study log at or before until, or the zero time when there is
+// none. Imported entries may lie in the future; they are ignored.
+func (s *Store) LastStudyAt(ctx context.Context, profileID int64, until time.Time) (time.Time, error) {
 	var at sql.NullString
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT MAX(at) FROM study_log WHERE profile_id = ? AND kind IN (?, ?)`,
-		profileID, string(path.StudyPart), string(path.StudyDone)).Scan(&at); err != nil {
+		`SELECT MAX(at) FROM study_log WHERE profile_id = ? AND kind IN (?, ?) AND at <= ?`,
+		profileID, string(path.StudyPart), string(path.StudyDone), fmtTime(until)).Scan(&at); err != nil {
 		return time.Time{}, fmt.Errorf("reading last study: %w", err)
 	}
 	if !at.Valid {
