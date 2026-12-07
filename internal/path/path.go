@@ -1,0 +1,174 @@
+// Package path builds ordered learning paths from skill gaps and tracks
+// progress, adjustments and diffs between path versions. It is pure.
+package path
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/gap"
+	"github.com/Catlike14/stackbridge/internal/profile"
+)
+
+// genericMinutes is the duration of a step generated when the curriculum has
+// no topic for a missing level.
+const genericMinutes = 45
+
+// Mode says how a step is taken.
+type Mode string
+
+// Step modes.
+const (
+	Full    Mode = "full"
+	Shorten Mode = "shorten"
+	Skip    Mode = "skip"
+)
+
+// Status is the progress state of a step.
+type Status string
+
+// Step statuses.
+const (
+	Todo    Status = "todo"
+	Done    Status = "done"
+	Skipped Status = "skipped"
+)
+
+// Step is one unit of a learning path.
+type Step struct {
+	Key             string
+	SkillID         int
+	Title           string
+	Level           profile.Level
+	BaseMinutes     int
+	Minutes         int
+	Mode            Mode
+	Reason          string
+	EvidenceSkillID int
+	Resource        string
+	Requires        []string
+	StackSpecific   bool
+	Status          Status
+	DoneAt          time.Time
+}
+
+// Path is a stored version of a learning path.
+type Path struct {
+	ID, ProfileID    int64
+	Version          int
+	Source, Provider string
+	Steps            []Step
+	CreatedAt        time.Time
+	PlannedFinish    time.Time
+}
+
+// Completion records a status change of one step.
+type Completion struct {
+	Key    string
+	Status Status
+	At     time.Time
+}
+
+// Adjustment changes how a step is taken.
+type Adjustment struct {
+	Key             string
+	Mode            Mode
+	Minutes         int
+	Reason          string
+	EvidenceSkillID int
+}
+
+// Diff summarises the change between two paths.
+type Diff struct {
+	Added, Removed, Moved []string
+	Kept                  int
+}
+
+// ErrBadOrder is returned by Reorder when the order is not a permutation of the open steps.
+var ErrBadOrder = errors.New("path: order must list every open step exactly once")
+
+// GenericKey returns the key of the generated step that raises a skill to a level.
+func GenericKey(skillID int, level profile.Level) string {
+	return fmt.Sprintf("skill-%d-l%d", skillID, int(level))
+}
+
+// Build turns gaps into ordered steps. Each gap contributes the curriculum
+// topics above its current level up to its target, or one generic step per
+// missing level when the curriculum has none. Steps are ordered topologically
+// by prerequisite; among ready steps the earliest (gap, curriculum) position wins.
+func Build(gaps []gap.Gap, cat *catalog.Catalog) []Step {
+	var cands []Step // already in (gap index, curriculum index) order
+	for _, g := range gaps {
+		start := len(cands)
+		for _, t := range cat.Topics(g.SkillID) {
+			if g.Current < t.Level && t.Level <= g.Target {
+				cands = append(cands, Step{
+					Key: t.Key, SkillID: t.SkillID, Title: t.Title, Level: t.Level,
+					BaseMinutes: t.Minutes, Minutes: t.Minutes, Mode: Full,
+					Resource: t.Resource, Requires: slices.Clone(t.Requires),
+					StackSpecific: t.StackSpecific, Status: Todo,
+				})
+			}
+		}
+		if len(cands) > start {
+			continue
+		}
+		for l := g.Current + 1; l <= g.Target; l++ {
+			cands = append(cands, Step{
+				Key: GenericKey(g.SkillID, l), SkillID: g.SkillID,
+				Title: fmt.Sprintf("%s: reach %s", g.Name, l), Level: l,
+				BaseMinutes: genericMinutes, Minutes: genericMinutes, Mode: Full, Status: Todo,
+			})
+		}
+	}
+	return topoSort(cands)
+}
+
+// topoSort is Kahn's algorithm; prerequisites outside cands are ignored and
+// the ready step with the smallest input position is taken first.
+func topoSort(cands []Step) []Step {
+	idx := make(map[string]int, len(cands))
+	for i, s := range cands {
+		if _, dup := idx[s.Key]; !dup {
+			idx[s.Key] = i
+		}
+	}
+	waiting := make([]int, len(cands))
+	dependents := make([][]int, len(cands))
+	for i, s := range cands {
+		for _, r := range s.Requires {
+			if j, ok := idx[r]; ok && j != i {
+				waiting[i]++
+				dependents[j] = append(dependents[j], i)
+			}
+		}
+	}
+	out := make([]Step, 0, len(cands))
+	emitted := make([]bool, len(cands))
+	for len(out) < len(cands) {
+		next := -1
+		for i := range cands {
+			if !emitted[i] && waiting[i] == 0 {
+				next = i
+				break
+			}
+		}
+		if next < 0 { // cycle; the catalog rejects these, but never loop forever
+			for i := range cands {
+				if !emitted[i] {
+					next = i
+					break
+				}
+			}
+		}
+		emitted[next] = true
+		out = append(out, cands[next])
+		for _, d := range dependents[next] {
+			waiting[d]--
+		}
+	}
+	return out
+}

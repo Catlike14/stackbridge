@@ -1,0 +1,92 @@
+package path_test
+
+import (
+	"testing"
+
+	"github.com/Catlike14/stackbridge/internal/catalog"
+	"github.com/Catlike14/stackbridge/internal/gap"
+	"github.com/Catlike14/stackbridge/internal/path"
+	"github.com/Catlike14/stackbridge/internal/profile"
+	"github.com/Catlike14/stackbridge/internal/skillgraph"
+)
+
+func setup(t *testing.T) (*skillgraph.Graph, *catalog.Catalog) {
+	t.Helper()
+	g, err := skillgraph.Default()
+	if err != nil {
+		t.Fatalf("Default: %v", err)
+	}
+	c, err := catalog.Load(g)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return g, c
+}
+
+func TestBuildPHPToGo(t *testing.T) {
+	g, c := setup(t)
+	goal, ok := c.Goal("go-backend")
+	if !ok {
+		t.Fatal("goal go-backend not found")
+	}
+	p := profile.Profile{Skills: []profile.SkillLevel{
+		{SkillID: 1, Level: 4}, {SkillID: 92, Level: 3}, {SkillID: 233, Level: 4},
+	}}
+	gaps := gap.Analyze(p, goal.Requires, gap.Overrides{}, g)
+	steps := path.Build(gaps, c)
+	if len(steps) == 0 {
+		t.Fatal("no steps")
+	}
+	if steps[0].Key != "go-toolchain-modules" {
+		t.Errorf("first step = %q, want go-toolchain-modules", steps[0].Key)
+	}
+	pos := map[string]int{}
+	for i, s := range steps {
+		if _, dup := pos[s.Key]; dup {
+			t.Errorf("duplicate key %q", s.Key)
+		}
+		pos[s.Key] = i
+		if s.Mode != path.Full || s.Status != path.Todo || s.Minutes != s.BaseMinutes {
+			t.Errorf("step %q has bad defaults: %+v", s.Key, s)
+		}
+	}
+	for i, s := range steps {
+		for _, r := range s.Requires {
+			if j, ok := pos[r]; ok && j >= i {
+				t.Errorf("step %q precedes its prerequisite %q", s.Key, r)
+			}
+		}
+	}
+}
+
+func TestBuildGenericSteps(t *testing.T) {
+	_, c := setup(t)
+	gaps := []gap.Gap{{SkillID: 19, Name: "Redis", Current: 0, Target: 2}}
+	steps := path.Build(gaps, c)
+	if len(steps) != 2 {
+		t.Fatalf("got %d steps, want 2", len(steps))
+	}
+	if steps[0].Key != "skill-19-l1" || steps[1].Key != "skill-19-l2" {
+		t.Errorf("keys = %q, %q", steps[0].Key, steps[1].Key)
+	}
+	if steps[0].Title != "Redis: reach Novice" || steps[1].Title != "Redis: reach Beginner" {
+		t.Errorf("titles = %q, %q", steps[0].Title, steps[1].Title)
+	}
+	if steps[0].BaseMinutes != 45 || steps[0].SkillID != 19 {
+		t.Errorf("bad generic step: %+v", steps[0])
+	}
+}
+
+func TestBuildNoGaps(t *testing.T) {
+	_, c := setup(t)
+	steps := path.Build(nil, c)
+	if len(steps) != 0 {
+		t.Fatalf("got %d steps", len(steps))
+	}
+	if _, ok := path.Next(steps); ok {
+		t.Error("Next on empty path should be false")
+	}
+	if r, p, s := path.Totals(steps); r != 0 || p != 0 || s != 0 {
+		t.Errorf("Totals = %d %d %d", r, p, s)
+	}
+}
