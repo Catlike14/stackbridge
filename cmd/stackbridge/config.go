@@ -6,6 +6,8 @@ import (
 	"io"
 	"strconv"
 	"time"
+
+	"github.com/Catlike14/stackbridge/internal/agent"
 )
 
 // config is the complete serve configuration, read from flags and the
@@ -29,7 +31,7 @@ type config struct {
 	AllowNoAuth         bool
 	Demo                bool
 	FaultInjection      bool
-	LLMFault            string
+	LLMFault            agent.FaultMode
 	LogFormat, LogLevel string
 }
 
@@ -59,8 +61,7 @@ func loadConfig(args []string, getenv getenvFunc) (config, error) {
 	c.AllowNoAuth = getenv("STACKBRIDGE_ALLOW_NO_AUTH") == "1"
 	c.Demo = getenv("STACKBRIDGE_DEMO") == "1"
 	c.FaultInjection = getenv("STACKBRIDGE_FAULT_INJECTION") == "1"
-	c.LLMFault = getenv("STACKBRIDGE_LLM_FAULT")
-	if _, err := parseFault(c.LLMFault); err != nil {
+	if c.LLMFault, err = parseFault(getenv("STACKBRIDGE_LLM_FAULT")); err != nil {
 		return config{}, err
 	}
 	c.LogFormat = envOr(getenv, "STACKBRIDGE_LOG_FORMAT", "text")

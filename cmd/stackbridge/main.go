@@ -202,10 +202,6 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	}
 	log := newLogger(stdout, cfg)
 
-	fault, err := parseFault(cfg.LLMFault)
-	if err != nil {
-		return err
-	}
 	graph, err := skillgraph.Default()
 	if err != nil {
 		return fmt.Errorf("loading skill graph: %w", err)
@@ -221,7 +217,7 @@ func serve(ctx context.Context, args []string, getenv getenvFunc, stdout io.Writ
 	defer st.Close()
 
 	faults := &agent.FaultSwitch{}
-	faults.Set(fault)
+	faults.Set(cfg.LLMFault)
 	adv := &advisor.Advisor{Graph: graph, Catalog: cat, Recorder: st, Logger: log}
 	providers, warnings := agent.Providers(agent.ProviderConfig{
 		Spec:            cfg.Providers,

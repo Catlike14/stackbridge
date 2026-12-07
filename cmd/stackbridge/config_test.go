@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,4 +81,23 @@ func TestLoadConfig(t *testing.T) {
 			t.Errorf("-h err = %v", err)
 		}
 	})
+}
+
+func TestNewLogger(t *testing.T) {
+	for _, tt := range []struct {
+		format, level, wantPrefix string
+		debug                     bool
+	}{
+		{"json", "info", "{", false},
+		{"text", "debug", "time=", true},
+	} {
+		var buf bytes.Buffer
+		log := newLogger(&buf, config{LogFormat: tt.format, LogLevel: tt.level})
+		log.Debug("dbg")
+		log.Info("inf")
+		out := buf.String()
+		if !strings.HasPrefix(out, tt.wantPrefix) || strings.Contains(out, "dbg") != tt.debug || !strings.Contains(out, "inf") {
+			t.Errorf("%s/%s output = %q", tt.format, tt.level, out)
+		}
+	}
 }

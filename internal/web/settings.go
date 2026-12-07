@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Catlike14/stackbridge/internal/agent"
@@ -18,8 +19,8 @@ func (s *server) faultsEnabled() bool { return s.opts.FaultInjection || s.opts.D
 type settingsView struct {
 	base
 	Providers      []agent.ProviderInfo
-	AttemptTimeout time.Duration
-	Deadline       time.Duration
+	AttemptTimeout string
+	Deadline       string
 	Schema         int
 }
 
@@ -37,8 +38,8 @@ func (s *server) settingsPage(w http.ResponseWriter, r *http.Request) {
 	s.draw(w, r, http.StatusOK, "settings", settingsView{
 		base:           s.base("Settings"),
 		Providers:      s.opts.Providers,
-		AttemptTimeout: s.opts.AttemptTimeout,
-		Deadline:       s.opts.Deadline,
+		AttemptTimeout: seconds(s.opts.AttemptTimeout),
+		Deadline:       seconds(s.opts.Deadline),
 		Schema:         schema,
 	})
 }
@@ -47,40 +48,43 @@ func (s *server) settingsPage(w http.ResponseWriter, r *http.Request) {
 // text never contains configuration values.
 func (s *server) settingsTest(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("provider")
-	res := testResultView{}
 	var chain *agent.Chain
 	if s.svc.Advisor != nil {
 		chain = s.svc.Advisor.Chain
 	}
+	var res testResultView
 	if chain == nil {
 		res.Message = "No AI provider is configured."
-	} else if d, err := chain.Ping(r.Context(), name); errors.Is(err, agent.ErrNoProvider) {
-		res.Message = "Unknown provider."
-	} else if err != nil {
-		res.Message = "Failed: " + pingFailure(err)
 	} else {
-		res.OK = true
-		res.Message = "OK in " + strconv.FormatFloat(d.Seconds(), 'f', 1, 64) + " s"
+		d, err := chain.Ping(r.Context(), name)
+		switch {
+		case errors.Is(err, agent.ErrNoProvider):
+			res.Message = "Unknown provider."
+		case err != nil:
+			res.Message = "Failed: " + pingFailure(err, name)
+		default:
+			res.OK = true
+			res.Message = "OK in " + strconv.FormatFloat(d.Seconds(), 'f', 1, 64) + " s"
+		}
 	}
 	s.draw(w, r, http.StatusOK, "test_result", res)
 }
 
-// pingFailure is a short, fixed description of a failed ping. Provider error
-// text is logged by the run log, not echoed to the page.
-func pingFailure(err error) string {
-	switch {
-	case errors.Is(err, agent.ErrTimeout):
-		return "timed out."
-	case errors.Is(err, agent.ErrInvalidOutput):
-		return "invalid answer."
-	case errors.Is(err, agent.ErrPermanent):
-		return "provider rejected the request (check login or key)."
-	case errors.Is(err, agent.ErrUnavailable):
-		return "provider unavailable."
-	case errors.Is(err, context.Canceled):
-		return "canceled."
+// maxPingMessage caps the error text shown after a failed test.
+const maxPingMessage = 200
+
+// pingFailure is the provider's error on one line, without the "ping NAME:"
+// prefix, cut to maxPingMessage characters. Providers never put keys in their
+// errors; the fixed text is only a fallback for an empty message.
+func pingFailure(err error, name string) string {
+	msg := strings.Join(strings.Fields(strings.TrimPrefix(err.Error(), "ping "+name+": ")), " ")
+	if msg == "" {
+		return "provider error."
 	}
-	return "error."
+	if r := []rune(msg); len(r) > maxPingMessage {
+		msg = string(r[:maxPingMessage]) + "…"
+	}
+	return msg
 }
 
 func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
@@ -101,4 +105,9 @@ func (s *server) apiProviders(w http.ResponseWriter, _ *http.Request) {
 		infos = []agent.ProviderInfo{}
 	}
 	writeJSON(w, http.StatusOK, infos)
+}
+
+// seconds renders d as whole seconds, such as "60s".
+func seconds(d time.Duration) string {
+	return strconv.Itoa(int(d.Round(time.Second)/time.Second)) + "s"
 }

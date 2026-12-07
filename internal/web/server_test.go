@@ -31,6 +31,8 @@ var keyRE = regexp.MustCompile(`"key":"([^"]+)"`)
 
 // fakeAI shortens the first open step on "transfer" and is unavailable otherwise.
 type fakeAI struct {
+	// err, when set, fails every call.
+	err error
 	// answers holds canned replies for the other features.
 	answers map[string]string
 }
@@ -43,6 +45,9 @@ func (f *fakeAI) Complete(ctx context.Context, req agent.Request) (agent.Complet
 }
 
 func (f *fakeAI) complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	if req.Feature != "transfer" {
 		if a, ok := f.answers[req.Feature]; ok {
 			return json.RawMessage(a), nil
