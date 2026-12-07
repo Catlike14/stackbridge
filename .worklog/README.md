@@ -11,7 +11,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 | Interface (API, CLI, UI, other) | Web UI (server-rendered, htmx) and JSON API `/api/v1` |
 | Coding agent(s) and model(s) | Claude Code: Opus 5.5 orchestrating, Sonnet 5.5 subagents implementing plan tasks; Codex CLI for adversarial design review |
 | LLM used in the agent feature | Claude Haiku 5.5 via headless `claude -p`, Codex CLI as second provider, rule-based fallback |
-| Extensions built, if any | _filled in at the end_ |
+| Extensions built, if any | "Skip what you know" transfer analysis; order debate with the agent; 20-minute daily sessions with missed-day rescheduling and a demo clock; per-step AI coach; agent run log with live fault injection; JSON API mirroring the UI |
 
 ## Decisions
 
@@ -24,8 +24,8 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** Go.
 - **Why:** "idiomatic Go" is a narrow, well-documented target (stdlib, explicit errors, small interfaces), so it is easier to hit and to verify than idiomatic Kotlin or Spring. Fast builds and a single binary also help with a short deadline. Trade-off: more hand-written code than a framework gives.
 - **Agent's role:** The agent compared the three against this challenge's scoring rules; its recommendation was checked against them and kept.
-- **Commits:** _filled in as we go_
-- **Looking back:** _end of build_
+- **Commits:** `585e741`
+- **Looking back:** Same choice. The stdlib covered everything (routing, templates, slog, embed), and the task reviewers kept catching non-idiomatic spots early.
 
 ### D2. Stdlib HTTP + html/template + htmx, no framework, no SPA
 
@@ -36,8 +36,8 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** stdlib + htmx, with a JSON API that shares the same use-cases.
 - **Why:** zero framework idioms to get wrong, no JS build chain, works offline. Trade-off: hand-written templates.
 - **Agent's role:** Proposed by the agent; the design also requires the UI to work without JS (303 redirects).
-- **Commits:** _filled in as we go_
-- **Looking back:** _end of build_
+- **Commits:** `022ee26`, `17b1875`, `c9c24cd`
+- **Looking back:** Same. htmx kept the UI to a few templates. With more time I would split the dashboard into smaller pages; it is long.
 
 ### D3. LLM through headless CLIs behind a provider chain, with rule-based fallback
 
@@ -48,8 +48,8 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** `Completer` interface; chain claude → codex with per-attempt and total timeouts, one retry, domain validation of every answer, then a deterministic fallback. Every call goes to an agent run log; fault injection (error / timeout / garbage) can be switched on in the UI.
 - **Why:** real LLM work on the subscription, and failure is a normal path rather than an exception. Trade-off: the service must run on the host where the CLIs are logged in, and a CLI call has higher latency than the API.
 - **Agent's role:** The agent verified the CLI flags and output envelope on the installed versions before planning. A Codex adversarial review pushed timeouts down (25 s/45 s) and added guardrails on "skip" advice.
-- **Commits:** _filled in as we go_
-- **Looking back:** _end of build_
+- **Commits:** `a8bf5e5`, `9682c60`, `a1f4a5e`, `0d243ab`, `9caa524`, `ed8a5ac`, `390502a`
+- **Looking back:** Same. The most valuable work was the guardrails: reviews found answers that were valid JSON but bad advice (shortening without evidence, a fallback claiming a fake dependency). I'd add an API-key provider for people without the CLIs.
 
 ### D4. SQLite with versioned paths and completions kept apart from versions
 
@@ -60,8 +60,8 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** SQLite; every regeneration or accepted reorder is a new path version; completions are stored per (profile, step key), outside the versions; saving checks the base version (optimistic locking).
 - **Why:** a diff between versions is easy to show; removing and re-adding a gap keeps done steps; a slow AI answer can't overwrite newer edits. Trade-off: a slightly more complex schema.
 - **Agent's role:** The Codex review flagged the missing identity model; the agent redesigned around stable step keys.
-- **Commits:** _filled in as we go_
-- **Looking back:** _end of build_
+- **Commits:** `510d623`, `064fc03`, `ed8a5ac`
+- **Looking back:** Same. Keeping completions outside versions made 'what happens if the path changes' simple. Version checks needed a second guard: gap edits during a slow AI call are now detected too.
 
 ### D5. Run on the host, no Docker
 
@@ -72,8 +72,8 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** native. `make run` is the only command needed.
 - **Why:** a container would not see the host's logged-in `claude`/`codex` CLIs, so the agent feature would always fall back. Trade-off: the reviewer needs Go installed.
 - **Agent's role:** Raised by the agent when choosing the LLM integration.
-- **Commits:** _filled in as we go_
-- **Looking back:** _end of build_
+- **Commits:** `585e741`, `886557a`, `b88df88`
+- **Looking back:** Same. The CLIs answer in 3–15 s, which shapes the UX (spinners, timeouts). A container image would need an API-key provider.
 
 ### D6. A small curriculum layer on top of the skill graph
 
@@ -84,8 +84,8 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** gaps are graph skills; steps are curriculum topics (or generic "reach level N" steps). A transfer table gives the rule-based "skip what you know" fallback.
 - **Why:** the path stays deterministic and testable without an LLM, and the LLM only adjusts it, inside guardrails. Trade-off: curriculum covers only the demo-relevant skills.
 - **Agent's role:** A builder-check subagent found the granularity gap in the first design; the orchestrator added this layer.
-- **Commits:** _filled in as we go_
-- **Looking back:** _end of build_
+- **Commits:** `94dd418`, `d6fd172`
+- **Looking back:** Same. Curriculum covers Go, REST, SQL, PostgreSQL, Docker, Microservices and Kubernetes; other skills fall back to generic level steps. Next step: let the agent propose topics for those, inside the same validation.
 
 ### D7. Daily sessions that absorb missed days instead of a fixed calendar
 
@@ -96,8 +96,8 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** `path.Schedule` is a pure function of (open steps, daily budget, last activity, now, planned finish). It fills today's session first, splits long steps into parts, and reports missed days and how many days the finish date slipped.
 - **Why:** nothing to migrate when the path changes, trivially testable with an injected clock, and a demo can "skip a day" by moving the clock. Trade-off: no history of past sessions.
 - **Agent's role:** The agent proposed the pure function, with greedy filling added (a session is always full) so a 20-minute slot is never half empty.
-- **Commits:** _filled in as we go_
-- **Looking back:** _end of build_
+- **Commits:** `3e75e8c`, `84b139a`, `51cd059`, `91b4226`, `390502a`
+- **Looking back:** Same. Time zones bit us once (UTC storage vs local display); the fix was to normalise inside the pure function and test mixed zones.
 
 ### D8. An agent that argues about the order, bounded by prerequisites
 
@@ -108,9 +108,11 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** verdict + message + order, strictly validated (a permutation, prerequisites first, an identical order becomes "defend"). The user must accept a reorder; accepting saves a new path version with a diff.
 - **Why:** the model can disagree with the user, but it cannot produce an order that breaks the curriculum. When it fails, the rule fallback cites a real prerequisite pair or says the order follows gap priority. Trade-off: less conversational than a chat.
 - **Agent's role:** A task reviewer caught the first fallback claiming dependencies that didn't exist; the agent fixed it to cite only real prerequisite pairs.
-- **Commits:** _filled in as we go_
-- **Looking back:** _end of build_
+- **Commits:** `84b139a`, `48457e6`
+- **Looking back:** Same. A live run shows the agent pushing back with real prerequisites instead of agreeing with the user.
 
 ## Anything else
 
-_End of build._
+- **How the agents worked:** Opus planned and reviewed. Each plan task went to a fresh Sonnet implementer, then a fresh reviewer (Opus for the agent chain and advisor), with fix rounds until clean. A final whole-repo review on Opus found 3 important issues, all fixed before submission. Codex reviewed the design adversarially on day 4.
+- **Known limitations:** single user, no auth. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. One intermediate commit (`ed8a5ac`) doesn't compile on its own; the next commit fixes it, and history was not rewritten.
+- **Next:** agent-generated topics for skills without a curriculum, an API-key provider, path history view.
