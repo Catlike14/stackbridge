@@ -44,7 +44,7 @@ func TestInterpretGoalUnknownSkillFallsBack(t *testing.T) {
 func TestInterpretGoalNoMatch(t *testing.T) {
 	a, _ := newAdvisor(t, nil)
 	res := a.InterpretGoal(context.Background(), profile.GoalRole, "zzz qqq")
-	if res.AI || len(res.Value) != 0 || res.Fallback != "No AI provider installed. Couldn't map the goal; pick a template" {
+	if res.AI || len(res.Value) != 0 || res.Fallback != "No AI provider installed" {
 		t.Fatalf("result = %+v", res)
 	}
 }

@@ -14,8 +14,6 @@ import (
 
 const maxGoalRequirements = 12
 
-const noGoalMatch = "Couldn't map the goal; pick a template"
-
 const goalSystem = `You map a developer's learning goal to the skills it requires.
 Use only skill ids from the provided list. Pick 3 to 10 skills that a person
 needs to reach the goal, each with the level (1 Novice, 2 Beginner, 3
@@ -74,7 +72,7 @@ func (a *Advisor) InterpretGoal(ctx context.Context, kind profile.GoalKind, text
 			return Result[[]catalog.Requirement]{Value: goal.Requires, Fallback: reason}
 		}
 	}
-	return Result[[]catalog.Requirement]{Value: []catalog.Requirement{}, Fallback: reason + ". " + noGoalMatch}
+	return Result[[]catalog.Requirement]{Value: []catalog.Requirement{}, Fallback: reason}
 }
 
 func (a *Advisor) parseGoal(raw json.RawMessage) ([]catalog.Requirement, error) {

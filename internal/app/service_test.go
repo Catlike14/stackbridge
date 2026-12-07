@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,8 @@ var keyRE = regexp.MustCompile(`"key":"([^"]+)"`)
 type fakeAI struct {
 	calls   atomic.Int32
 	answers map[string]string
+	// onTransfer, when set, runs during every transfer call.
+	onTransfer func()
 }
 
 func (f *fakeAI) Name() string { return "fake" }
@@ -42,6 +45,9 @@ func (f *fakeAI) Name() string { return "fake" }
 func (f *fakeAI) Complete(_ context.Context, req agent.Request) (json.RawMessage, error) {
 	f.calls.Add(1)
 	if req.Feature == "transfer" {
+		if f.onTransfer != nil {
+			f.onTransfer()
+		}
 		m := keyRE.FindStringSubmatch(req.Prompt)
 		if m == nil {
 			return json.RawMessage(`{"adjustments":[]}`), nil
@@ -229,7 +235,7 @@ func TestSetGoalUnknownTemplate(t *testing.T) {
 	}
 }
 
-func TestSetGoalEmptyRequirementsKeepsPrevious(t *testing.T) {
+func TestSetGoalUnmappable(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(t)
 	id := mustCreate(t, s, phpDev())
@@ -237,13 +243,69 @@ func TestSetGoalEmptyRequirementsKeepsPrevious(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := mustReqs(t, s, id)
-	res, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalRole, Text: "something odd"}, "")
-	if err != nil || res.AI || len(res.Value) != 0 || res.Fallback == "" {
-		t.Fatalf("res = %+v, %v", res, err) // fake returns no requirements
+	// The fake AI returns no requirements and the text matches no template.
+	_, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalRole, Text: "Become a Rust embedded engineer"}, "")
+	if !errors.Is(err, profile.ErrInvalid) || !strings.Contains(err.Error(), "Couldn't map the goal") {
+		t.Fatalf("err = %v, want ErrInvalid with the map message", err)
 	}
-	after := mustReqs(t, s, id)
-	if len(before) == 0 || !slices.Equal(before, after) {
+	if after := mustReqs(t, s, id); !slices.Equal(before, after) {
 		t.Errorf("requirements changed: %v -> %v", before, after)
+	}
+	p, err := s.Profile(ctx, id)
+	if err != nil || p.Goal.Text != "Go backend" {
+		t.Errorf("goal = %q, %v; want the previous goal kept", p.Goal.Text, err)
+	}
+}
+
+func TestRegenerateStaleAfterGapEdit(t *testing.T) {
+	ctx := context.Background()
+	s, ai := newService(t)
+	id := mustCreate(t, s, phpDev())
+	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	ai.onTransfer = func() {
+		if err := s.AddGap(ctx, id, skDocker, profile.Expert); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := s.Regenerate(ctx, id, 0, true); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("err = %v, want ErrStale", err)
+	}
+	if _, err := s.Store.LatestPath(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a stale regeneration saved a path: %v", err)
+	}
+}
+
+func TestClockOffsetOnlyInDemo(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	if err := s.AdvanceDay(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	base := s.Now()
+	if got := s.now(ctx); !got.Equal(base) {
+		t.Errorf("now without Demo = %v, want %v", got, base)
+	}
+	s.Demo = true
+	if got, want := s.now(ctx), base.AddDate(0, 0, 3); !got.Equal(want) {
+		t.Errorf("now with Demo = %v, want %v", got, want)
+	}
+}
+
+func TestGaps(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id := mustCreate(t, s, phpDev())
+	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
+		t.Fatal(err)
+	}
+	gaps, err := s.Gaps(ctx, id)
+	if err != nil || len(gaps) == 0 {
+		t.Fatalf("Gaps = %v, %v", gaps, err)
+	}
+	if _, err := s.Gaps(ctx, 999); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("unknown profile err = %v", err)
 	}
 }
 
@@ -304,7 +366,7 @@ func TestAcceptOrderAndCoach(t *testing.T) {
 	if _, err := s.Coach(ctx, id, "nope"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("coach unknown err = %v", err)
 	}
-	if c, err := s.Coach(ctx, id, order[0]); err != nil || c.Value.Exercise == "" {
+	if c, err := s.Coach(ctx, id, order[0]); err != nil || c.Card.Value.Exercise == "" {
 		t.Errorf("coach = %+v, %v", c, err)
 	}
 	if _, err := s.Runs(ctx, 10); err != nil {
@@ -392,6 +454,7 @@ func TestReadMethods(t *testing.T) {
 func TestAdvanceDayMissedDays(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(t)
+	s.Demo = true
 	id := mustCreate(t, s, phpDev())
 	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
 		t.Fatal(err)
@@ -426,6 +489,7 @@ func TestAdvanceDayMissedDays(t *testing.T) {
 func TestRegenerateAfterAdvanceHasNoMissedDays(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(t)
+	s.Demo = true
 	id := mustCreate(t, s, phpDev())
 	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
 		t.Fatal(err)

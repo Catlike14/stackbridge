@@ -31,6 +31,17 @@ type Service struct {
 	Advisor *advisor.Advisor
 	// Now supplies timestamps; nil means time.Now.
 	Now func() time.Time
+	// Demo enables the simulated clock offset; without it the offset is ignored.
+	Demo bool
+	// Log receives warnings; nil means slog.Default.
+	Log *slog.Logger
+}
+
+func (s *Service) logger() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
 }
 
 // Dashboard is everything the main page shows for one profile.
@@ -74,7 +85,7 @@ type Regenerated struct {
 func (s *Service) ClockOffset(ctx context.Context) int {
 	v, err := s.Store.Setting(ctx, clockOffsetKey)
 	if err != nil {
-		slog.Warn("reading demo clock offset", "err", err)
+		s.logger().Warn("reading demo clock offset", "err", err)
 		return 0
 	}
 	if v == "" {
@@ -82,17 +93,21 @@ func (s *Service) ClockOffset(ctx context.Context) int {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
-		slog.Warn("invalid demo clock offset", "value", v)
+		s.logger().Warn("invalid demo clock offset", "value", v)
 		return 0
 	}
 	return n
 }
 
-// now is the injectable base clock moved forward by the demo clock offset.
+// now is the injectable base clock, moved forward by the demo clock offset in
+// demo mode only.
 func (s *Service) now(ctx context.Context) time.Time {
 	t := time.Now()
 	if s.Now != nil {
 		t = s.Now()
+	}
+	if !s.Demo {
+		return t
 	}
 	return t.AddDate(0, 0, s.ClockOffset(ctx))
 }
@@ -141,8 +156,8 @@ func (s *Service) UpdateProfile(ctx context.Context, p profile.Profile) error {
 
 // SetGoal stores the goal and its requirements. A non-empty templateID takes
 // the requirements from the catalog without AI; otherwise the advisor
-// interprets the goal text. When the advisor yields no requirements the
-// previous ones are kept and the result is still returned.
+// interprets the goal text. When the advisor cannot map a free-text goal to
+// any requirement nothing is saved and the error wraps profile.ErrInvalid.
 func (s *Service) SetGoal(ctx context.Context, id int64, g profile.Goal, templateID string) (advisor.Result[[]catalog.Requirement], error) {
 	var res advisor.Result[[]catalog.Requirement]
 	p, err := s.Store.Profile(ctx, id)
@@ -162,13 +177,18 @@ func (s *Service) SetGoal(ctx context.Context, id int64, g profile.Goal, templat
 	} else {
 		res = s.Advisor.InterpretGoal(ctx, g.Kind, g.Text)
 	}
+	if len(res.Value) == 0 {
+		msg := "Couldn't map the goal — pick a template"
+		if res.Fallback != "" {
+			msg += " (" + res.Fallback + ")"
+		}
+		return res, fmt.Errorf("%w: %s", profile.ErrInvalid, msg)
+	}
 	if err := s.UpdateProfile(ctx, p); err != nil {
 		return res, err
 	}
-	if len(res.Value) > 0 {
-		if err := s.Store.SetRequirements(ctx, id, res.Value); err != nil {
-			return res, fmt.Errorf("saving requirements: %w", err)
-		}
+	if err := s.Store.SetRequirements(ctx, id, res.Value); err != nil {
+		return res, fmt.Errorf("saving requirements: %w", err)
 	}
 	return res, nil
 }
@@ -228,6 +248,23 @@ func (s *Service) gaps(ctx context.Context, p profile.Profile) ([]gap.Gap, []cat
 	return gap.Analyze(p, reqs, ov, s.Graph), reqs, nil
 }
 
+// sameGaps reports whether two gap lists ask for the same skills and targets.
+func sameGaps(a, b []gap.Gap) bool {
+	return slices.EqualFunc(a, b, func(x, y gap.Gap) bool {
+		return x.SkillID == y.SkillID && x.Target == y.Target
+	})
+}
+
+// Gaps returns the current gaps of a profile.
+func (s *Service) Gaps(ctx context.Context, id int64) ([]gap.Gap, error) {
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("loading profile: %w", err)
+	}
+	gaps, _, err := s.gaps(ctx, p)
+	return gaps, err
+}
+
 // previous returns the steps of the latest stored path (nil when none exists)
 // and fails with store.ErrStale when its version is not baseVersion, so stale
 // requests are rejected before any AI call. SavePath stays the authority.
@@ -270,6 +307,14 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 	if useAI {
 		res := s.Advisor.Transfer(ctx, p, steps)
 		adj, out.AI, out.Provider, out.Fallback = res.Value, res.AI, res.Provider, res.Fallback
+		// The AI call can take long; a gap edit meanwhile makes the result stale.
+		current, _, err := s.gaps(ctx, p)
+		if err != nil {
+			return Regenerated{}, err
+		}
+		if !sameGaps(gaps, current) {
+			return Regenerated{}, fmt.Errorf("gaps changed during regeneration: %w", store.ErrStale)
+		}
 	} else {
 		adj = s.Advisor.RuleTransfer(p, steps)
 	}
@@ -399,30 +444,52 @@ func (s *Service) Dashboard(ctx context.Context, id int64) (Dashboard, error) {
 	return d, nil
 }
 
-// Debate answers a user message about the latest path.
-func (s *Service) Debate(ctx context.Context, id int64, msg string) (advisor.Result[advisor.DebateReply], error) {
+// DebateResult is the answer to a debate message together with the path
+// version and steps it was about.
+type DebateResult struct {
+	Reply   advisor.Result[advisor.DebateReply]
+	Version int
+	Steps   []path.Step
+}
+
+// Debate answers a user message about the latest path. It fails with
+// profile.ErrInvalid when the profile has no path yet.
+func (s *Service) Debate(ctx context.Context, id int64, msg string) (DebateResult, error) {
 	p, err := s.Store.Profile(ctx, id)
 	if err != nil {
-		return advisor.Result[advisor.DebateReply]{}, fmt.Errorf("loading profile: %w", err)
+		return DebateResult{}, fmt.Errorf("loading profile: %w", err)
 	}
 	latest, err := s.Store.LatestPath(ctx, id)
-	if err != nil {
-		return advisor.Result[advisor.DebateReply]{}, fmt.Errorf("loading latest path: %w", err)
+	if errors.Is(err, store.ErrNotFound) {
+		return DebateResult{}, fmt.Errorf("%w: no learning path yet", profile.ErrInvalid)
 	}
-	return s.Advisor.Debate(ctx, p, latest.Steps, msg), nil
+	if err != nil {
+		return DebateResult{}, fmt.Errorf("loading latest path: %w", err)
+	}
+	return DebateResult{
+		Reply:   s.Advisor.Debate(ctx, p, latest.Steps, msg),
+		Version: latest.Version,
+		Steps:   latest.Steps,
+	}, nil
+}
+
+// CoachResult is an exercise card together with the step it is for.
+type CoachResult struct {
+	Card advisor.Result[advisor.CoachCard]
+	Step path.Step
 }
 
 // Coach writes an exercise card for one step of the latest path.
-func (s *Service) Coach(ctx context.Context, id int64, key string) (advisor.Result[advisor.CoachCard], error) {
+func (s *Service) Coach(ctx context.Context, id int64, key string) (CoachResult, error) {
 	p, err := s.Store.Profile(ctx, id)
 	if err != nil {
-		return advisor.Result[advisor.CoachCard]{}, fmt.Errorf("loading profile: %w", err)
+		return CoachResult{}, fmt.Errorf("loading profile: %w", err)
 	}
 	st, err := s.step(ctx, id, key)
 	if err != nil {
-		return advisor.Result[advisor.CoachCard]{}, err
+		return CoachResult{}, err
 	}
-	return s.Advisor.Coach(ctx, p, st), nil
+	return CoachResult{Card: s.Advisor.Coach(ctx, p, st), Step: st}, nil
 }
 
 // Profiles lists all profiles.
