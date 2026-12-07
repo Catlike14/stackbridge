@@ -852,8 +852,15 @@ func TestRegenerateHonoursTopicsBudget(t *testing.T) {
 // has been given the minutes (the step is rewritten in the store).
 func seedPathStep(t *testing.T, s *Service) (int64, path.Step) {
 	t.Helper()
+	return seedPathStepFor(t, s, phpDev())
+}
+
+// seedPathStepFor creates p with a Go backend path and returns a step of at
+// least 40 minutes.
+func seedPathStepFor(t *testing.T, s *Service, p profile.Profile) (int64, path.Step) {
+	t.Helper()
 	ctx := context.Background()
-	id := mustCreate(t, s, phpDev())
+	id := mustCreate(t, s, p)
 	if _, err := s.SetGoal(ctx, id, profile.Goal{Kind: profile.GoalStack, Text: "Go backend"}, "go-backend"); err != nil {
 		t.Fatal(err)
 	}
@@ -1043,5 +1050,182 @@ func TestDashboardPlanUsesProgress(t *testing.T) {
 	}
 	if total(after) != total(before)-10 {
 		t.Errorf("planned minutes %d -> %d, want 10 less", total(before), total(after))
+	}
+}
+
+func TestCompletePartConcurrent(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id, st := seedPathStep(t, s)
+	each := st.Minutes/2 + 1 // two calls together exceed the step
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = s.CompletePart(ctx, id, st.Key, each)
+		}()
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, profile.ErrInvalid):
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d calls succeeded, want 1 (%v)", ok, errs)
+	}
+	if got, _ := s.step(ctx, id, st.Key); got.DoneMinutes != each || got.Status != path.Todo {
+		t.Errorf("step = %+v, want %d minutes done and still to do", got, each)
+	}
+	if want := []path.StudyKind{path.StudyPart}; !slices.Equal(kinds(t, s, id), want) {
+		t.Errorf("log kinds = %v, want %v", kinds(t, s, id), want)
+	}
+}
+
+// shortenStep saves a new path version where key has the given minutes.
+func shortenStep(t *testing.T, s *Service, id int64, key string, minutes int) {
+	t.Helper()
+	ctx := context.Background()
+	latest, err := s.Store.LatestPath(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := slices.Clone(latest.Steps)
+	for i := range steps {
+		if steps[i].Key == key {
+			steps[i].Minutes, steps[i].Mode = minutes, path.Shorten
+		}
+	}
+	np := path.Path{ProfileID: id, Source: "rules", Provider: "rules", Steps: steps}
+	if err := s.Store.SavePath(ctx, &np, latest.Version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStepShortenedBelowProgress(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	id, st := seedPathStep(t, s)
+	if _, err := s.CompletePart(ctx, id, st.Key, 30); err != nil {
+		t.Fatal(err)
+	}
+	shortenStep(t, s, id, st.Key, 20)
+	d, err := s.Dashboard(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.HasNext && d.Next.Key == st.Key {
+		t.Errorf("Next = %q, want the shortened step skipped", d.Next.Key)
+	}
+	for _, it := range d.Plan.Today.Items {
+		if it.Key == st.Key {
+			t.Errorf("shortened step still planned today: %+v", it)
+		}
+	}
+	got, err := s.CompletePart(ctx, id, st.Key, 5)
+	if err != nil {
+		t.Fatalf("CompletePart on a step with nothing left: %v", err)
+	}
+	if got.Status != path.Done || got.DoneMinutes != 30 {
+		t.Errorf("step = %+v, want done with 30 minutes", got)
+	}
+	log, _ := s.Store.StudyLog(ctx, id)
+	if len(log) != 2 || log[1].Kind != path.StudyDone || log[1].Minutes != 0 {
+		t.Errorf("log = %+v, want part then done with 0 minutes", log)
+	}
+}
+
+func TestMissedDaysCountStudyLog(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	s.Demo = true
+	id, st := seedPathStep(t, s)
+	if _, err := s.CompletePart(ctx, id, st.Key, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceDay(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompletePart(ctx, id, st.Key, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceDay(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Dashboard(ctx, id)
+	if err != nil || d.Plan.MissedDays != 0 {
+		t.Errorf("MissedDays = %d, %v, want 0 after studying yesterday", d.Plan.MissedDays, err)
+	}
+}
+
+func TestTodayBudgetCountsStudiedMinutes(t *testing.T) {
+	tests := []struct {
+		name      string
+		studied   int
+		wantToday int
+	}{
+		{"budget used up", 20, 0},
+		{"half the budget", 10, 10},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, _ := newService(t)
+			p := phpDev()
+			p.DailyMinutes = 20
+			id, st := seedPathStepFor(t, s, p)
+			if _, err := s.CompletePart(ctx, id, st.Key, tc.studied); err != nil {
+				t.Fatal(err)
+			}
+			d, err := s.Dashboard(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.Plan.Today.Minutes != tc.wantToday {
+				t.Errorf("today = %d minutes, want %d", d.Plan.Today.Minutes, tc.wantToday)
+			}
+			tomorrow := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+			if len(d.Plan.Upcoming) == 0 || !d.Plan.Upcoming[0].Date.Equal(tomorrow) {
+				t.Errorf("upcoming = %+v, want the next session tomorrow", d.Plan.Upcoming)
+			}
+			_, cal, err := s.CalendarPlan(ctx, id)
+			if err != nil || cal.Today.Minutes != tc.wantToday || !cal.Finish.Equal(d.Plan.Finish) {
+				t.Errorf("calendar plan today %d finish %v, want %d and %v (%v)",
+					cal.Today.Minutes, cal.Finish, tc.wantToday, d.Plan.Finish, err)
+			}
+		})
+	}
+}
+
+func TestRegeneratePlannedFinishUsesProgress(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t)
+	s.Demo = true
+	p := phpDev()
+	p.DailyMinutes = 20
+	id, st := seedPathStepFor(t, s, p)
+	if _, err := s.CompletePart(ctx, id, st.Key, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceDay(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Regenerate(ctx, id, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Dashboard(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const day = "2006-01-02"
+	if got, want := r.Path.PlannedFinish.Format(day), d.Plan.Finish.Format(day); got != want {
+		t.Errorf("PlannedFinish = %s, want the scheduled finish %s", got, want)
 	}
 }

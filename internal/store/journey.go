@@ -12,6 +12,115 @@ import (
 	"github.com/Catlike14/stackbridge/internal/path"
 )
 
+// Errors returned by RecordPart.
+var (
+	ErrStepClosed     = errors.New("store: step is not to do")
+	ErrTooManyMinutes = errors.New("store: more minutes than the step has left")
+)
+
+// RecordPart records minutes studied on a step in one transaction. It reads
+// the step's completion and progress and fails with ErrStepClosed when the
+// step is done or skipped, or with ErrTooManyMinutes when minutes exceed
+// stepMinutes minus the progress. Otherwise it adds the minutes to the
+// progress and appends a part entry to the study log. When the progress
+// reaches stepMinutes the step becomes done and a done entry with 0 minutes
+// is appended. A step with nothing left (shortened below its progress)
+// becomes done without a part, whatever minutes says. It returns the progress
+// and whether the step was completed.
+func (s *Store) RecordPart(ctx context.Context, profileID int64, key string, minutes, stepMinutes int, at time.Time) (path.Progress, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return path.Progress{}, false, fmt.Errorf("recording part: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var status string
+	err = tx.QueryRowContext(ctx,
+		`SELECT status FROM completions WHERE profile_id = ? AND step_key = ?`, profileID, key).Scan(&status)
+	switch {
+	case err == nil:
+		return path.Progress{}, false, fmt.Errorf("step %q is %s: %w", key, status, ErrStepClosed)
+	case !errors.Is(err, sql.ErrNoRows):
+		return path.Progress{}, false, fmt.Errorf("reading completion %q: %w", key, err)
+	}
+	pr := path.Progress{Key: key}
+	var updated string
+	err = tx.QueryRowContext(ctx,
+		`SELECT minutes, parts, updated_at FROM step_progress WHERE profile_id = ? AND step_key = ?`,
+		profileID, key).Scan(&pr.Minutes, &pr.Parts, &updated)
+	switch {
+	case err == nil:
+		if pr.At, err = parseTime(updated); err != nil {
+			return path.Progress{}, false, err
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return path.Progress{}, false, fmt.Errorf("reading progress %q: %w", key, err)
+	}
+
+	left := max(0, stepMinutes-pr.Minutes)
+	if left > 0 {
+		if minutes > left {
+			return path.Progress{}, false, fmt.Errorf("%d minutes, %d left: %w", minutes, left, ErrTooManyMinutes)
+		}
+		err = tx.QueryRowContext(ctx,
+			`INSERT INTO step_progress (profile_id, step_key, minutes, parts, updated_at) VALUES (?, ?, ?, 1, ?)
+			 ON CONFLICT(profile_id, step_key) DO UPDATE SET
+			   minutes = minutes + excluded.minutes, parts = parts + 1, updated_at = excluded.updated_at
+			 RETURNING minutes, parts`,
+			profileID, key, minutes, fmtTime(at)).Scan(&pr.Minutes, &pr.Parts)
+		if err != nil {
+			return path.Progress{}, false, fmt.Errorf("adding progress %q: %w", key, writeErr(err))
+		}
+		pr.At = at
+		if err := logStudy(ctx, tx, profileID, path.StudyEntry{Key: key, Kind: path.StudyPart, Minutes: minutes, At: at}); err != nil {
+			return path.Progress{}, false, err
+		}
+	}
+	completed := pr.Minutes >= stepMinutes
+	if completed {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO completions (profile_id, step_key, status, at) VALUES (?, ?, ?, ?)`,
+			profileID, key, string(path.Done), fmtTime(at)); err != nil {
+			return path.Progress{}, false, fmt.Errorf("completing %q: %w", key, writeErr(err))
+		}
+		if err := logStudy(ctx, tx, profileID, path.StudyEntry{Key: key, Kind: path.StudyDone, At: at}); err != nil {
+			return path.Progress{}, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return path.Progress{}, false, fmt.Errorf("recording part: %w", err)
+	}
+	return pr, completed, nil
+}
+
+// LastStudyAt returns the time of the latest part or done entry of a
+// profile's study log, or the zero time when there is none.
+func (s *Store) LastStudyAt(ctx context.Context, profileID int64) (time.Time, error) {
+	var at sql.NullString
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT MAX(at) FROM study_log WHERE profile_id = ? AND kind IN (?, ?)`,
+		profileID, string(path.StudyPart), string(path.StudyDone)).Scan(&at); err != nil {
+		return time.Time{}, fmt.Errorf("reading last study: %w", err)
+	}
+	if !at.Valid {
+		return time.Time{}, nil
+	}
+	return parseTime(at.String)
+}
+
+// StudyMinutesBetween sums the minutes of a profile's part and done entries
+// logged at or after from and before to.
+func (s *Store) StudyMinutesBetween(ctx context.Context, profileID int64, from, to time.Time) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(minutes), 0) FROM study_log
+		 WHERE profile_id = ? AND kind IN (?, ?) AND at >= ? AND at < ?`,
+		profileID, string(path.StudyPart), string(path.StudyDone), fmtTime(from), fmtTime(to)).Scan(&n); err != nil {
+		return 0, fmt.Errorf("summing study minutes: %w", err)
+	}
+	return n, nil
+}
+
 // AddProgress adds minutes to the progress of a step and counts one more
 // part, creating the record on first use. It returns the stored progress.
 func (s *Store) AddProgress(ctx context.Context, profileID int64, key string, minutes int, at time.Time) (path.Progress, error) {

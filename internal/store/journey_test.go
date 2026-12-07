@@ -6,6 +6,8 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,5 +222,142 @@ func TestUpdateProfileStudyTime(t *testing.T) {
 	}
 	if got, _ := s.Profile(ctx, p.ID); got.StudyTime != "06:00" {
 		t.Errorf("StudyTime after empty update = %q, want 06:00 kept", got.StudyTime)
+	}
+}
+
+func TestRecordPart(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		before     int // minutes recorded before
+		minutes    int
+		step       int
+		want       error
+		wantDone   bool
+		wantKinds  []path.StudyKind
+		wantMinute int
+	}{
+		{"first part", 0, 20, 30, nil, false, []path.StudyKind{path.StudyPart}, 20},
+		{"last part completes", 20, 10, 30, nil, true, []path.StudyKind{path.StudyPart, path.StudyDone}, 30},
+		{"too many minutes", 20, 15, 30, ErrTooManyMinutes, false, nil, 20},
+		{"nothing left completes without a part", 20, 5, 15, nil, true, []path.StudyKind{path.StudyDone}, 20},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := open(t)
+			p := newProfile(t, s)
+			if tc.before > 0 {
+				if _, err := s.AddProgress(ctx, p.ID, "k", tc.before, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pr, done, err := s.RecordPart(ctx, p.ID, "k", tc.minutes, tc.step, at)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if done != tc.wantDone {
+				t.Errorf("completed = %v, want %v", done, tc.wantDone)
+			}
+			m, _ := s.Progress(ctx, p.ID)
+			if m["k"].Minutes != tc.wantMinute || (err == nil && pr.Minutes != tc.wantMinute) {
+				t.Errorf("progress = %+v (returned %+v), want %d minutes", m["k"], pr, tc.wantMinute)
+			}
+			log, _ := s.StudyLog(ctx, p.ID)
+			var kinds []path.StudyKind
+			for _, e := range log {
+				kinds = append(kinds, e.Kind)
+				if e.Kind == path.StudyDone && e.Minutes != 0 {
+					t.Errorf("done entry = %+v, want 0 minutes", e)
+				}
+			}
+			if !slices.Equal(kinds, tc.wantKinds) {
+				t.Errorf("log kinds = %v, want %v", kinds, tc.wantKinds)
+			}
+			cs, _ := s.Completions(ctx, p.ID)
+			if gotDone := len(cs) == 1 && cs[0].Status == path.Done; gotDone != tc.wantDone {
+				t.Errorf("completions = %+v, want done %v", cs, tc.wantDone)
+			}
+		})
+	}
+}
+
+func TestRecordPartRejectsClosedStep(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	at := time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC)
+	if err := s.SetCompletion(ctx, p.ID, path.Completion{Key: "k", Status: path.Skipped, At: at}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RecordPart(ctx, p.ID, "k", 5, 30, at); !errors.Is(err, ErrStepClosed) {
+		t.Errorf("err = %v, want ErrStepClosed", err)
+	}
+	if log, _ := s.StudyLog(ctx, p.ID); len(log) != 0 {
+		t.Errorf("log = %+v, want empty", log)
+	}
+}
+
+func TestRecordPartConcurrent(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	at := time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, errs[i] = s.RecordPart(ctx, p.ID, "k", 20, 30, at)
+		}()
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, ErrTooManyMinutes):
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Errorf("%d calls succeeded, want exactly 1 (%v)", ok, errs)
+	}
+	if m, _ := s.Progress(ctx, p.ID); m["k"].Minutes != 20 || m["k"].Parts != 1 {
+		t.Errorf("progress = %+v, want 20 minutes in 1 part", m["k"])
+	}
+	if log, _ := s.StudyLog(ctx, p.ID); len(log) != 1 {
+		t.Errorf("log = %+v, want one part", log)
+	}
+}
+
+func TestLastStudyAndMinutesBetween(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	p := newProfile(t, s)
+	t0 := time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC)
+	if last, err := s.LastStudyAt(ctx, p.ID); err != nil || !last.IsZero() {
+		t.Fatalf("LastStudyAt on empty log = %v, %v", last, err)
+	}
+	for _, e := range []path.StudyEntry{
+		{Key: "a", Kind: path.StudyPart, Minutes: 10, At: t0},
+		{Key: "a", Kind: path.StudyDone, Minutes: 5, At: t0.Add(2 * time.Hour)},
+		{Key: "b", Kind: path.StudySkip, At: t0.Add(48 * time.Hour)},
+		{Key: "c", Kind: path.StudyPart, Minutes: 7, At: t0.Add(24 * time.Hour)},
+		{Key: "d", Kind: path.StudyPart, Minutes: 3, At: t0.Add(-time.Hour)},
+	} {
+		if err := s.LogStudy(ctx, p.ID, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last, err := s.LastStudyAt(ctx, p.ID)
+	if err != nil || !last.Equal(t0.Add(24*time.Hour)) {
+		t.Errorf("LastStudyAt = %v, %v, want %v", last, err, t0.Add(24*time.Hour))
+	}
+	n, err := s.StudyMinutesBetween(ctx, p.ID, t0, t0.Add(24*time.Hour))
+	if err != nil || n != 15 {
+		t.Errorf("StudyMinutesBetween = %d, %v, want 15 (skip and out-of-range entries excluded)", n, err)
 	}
 }

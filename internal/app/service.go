@@ -307,7 +307,14 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 		// when the path save below turns out to be stale.
 		s.generateTopics(ctx, gaps, stored)
 	}
+	prog, err := s.Store.Progress(ctx, id)
+	if err != nil {
+		return Regenerated{}, fmt.Errorf("loading progress: %w", err)
+	}
 	steps := path.WithProgress(path.Build(gaps, topicSource{cat: s.Catalog, stored: stored}), cs)
+	for i := range steps {
+		steps[i].DoneMinutes, steps[i].PartsDone = prog[steps[i].Key].Minutes, prog[steps[i].Key].Parts
+	}
 
 	out := Regenerated{}
 	var adj []path.Adjustment
@@ -336,7 +343,9 @@ func (s *Service) Regenerate(ctx context.Context, id int64, baseVersion int, use
 	}
 	now := s.now(ctx)
 	np := path.Path{ProfileID: id, Source: source, Provider: out.Provider, Steps: path.Apply(steps, adj), CreatedAt: now}
-	np.PlannedFinish = path.Schedule(np.Steps, p.DailyMinutes, now, now, time.Time{}).Finish
+	if np.PlannedFinish, err = s.plannedFinish(ctx, id, np.Steps, p.DailyMinutes, now); err != nil {
+		return Regenerated{}, err
+	}
 	if err := s.Store.SavePath(ctx, &np, baseVersion); err != nil {
 		return Regenerated{}, fmt.Errorf("saving path: %w", err)
 	}
@@ -475,9 +484,9 @@ func (s *Service) AcceptOrder(ctx context.Context, id int64, baseVersion int, or
 		return Regenerated{}, fmt.Errorf("loading profile: %w", err)
 	}
 	now := s.now(ctx)
-	np := path.Path{
-		ProfileID: id, Source: latest.Source, Provider: latest.Provider, Steps: steps, CreatedAt: now,
-		PlannedFinish: path.Schedule(steps, p.DailyMinutes, now, now, time.Time{}).Finish,
+	np := path.Path{ProfileID: id, Source: latest.Source, Provider: latest.Provider, Steps: steps, CreatedAt: now}
+	if np.PlannedFinish, err = s.plannedFinish(ctx, id, steps, p.DailyMinutes, now); err != nil {
+		return Regenerated{}, err
 	}
 	if err := s.Store.SavePath(ctx, &np, baseVersion); err != nil {
 		return Regenerated{}, fmt.Errorf("saving path: %w", err)
@@ -490,6 +499,60 @@ func (s *Service) AcceptOrder(ctx context.Context, id int64, baseVersion int, or
 		Path: saved, Diff: path.Compare(latest.Steps, saved.Steps),
 		AI: latest.Source == "ai", Provider: latest.Provider,
 	}, nil
+}
+
+// plannedFinish is the finish date of steps scheduled from now, after the
+// minutes already studied today.
+func (s *Service) plannedFinish(ctx context.Context, id int64, steps []path.Step, budget int, now time.Time) (time.Time, error) {
+	studied, err := s.studiedToday(ctx, id, now)
+	if err != nil {
+		return time.Time{}, err
+	}
+	in := path.ScheduleInput{Steps: steps, Budget: budget, Now: now, StudiedToday: studied}
+	return path.ScheduleWith(in).Finish, nil
+}
+
+// studiedToday sums the part and done minutes logged on now's calendar day,
+// in now's location.
+func (s *Service) studiedToday(ctx context.Context, id int64, now time.Time) (int, error) {
+	y, m, d := now.Date()
+	from := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
+	n, err := s.Store.StudyMinutesBetween(ctx, id, from, from.AddDate(0, 0, 1))
+	if err != nil {
+		return 0, fmt.Errorf("loading minutes studied today: %w", err)
+	}
+	return n, nil
+}
+
+// plan schedules the latest path of a profile from now. The latest activity
+// (path creation, status change or study log entry) gives the missed days,
+// and the minutes studied today come off today's budget.
+func (s *Service) plan(ctx context.Context, p profile.Profile, latest path.Path, now time.Time) (path.Plan, error) {
+	cs, err := s.Store.Completions(ctx, p.ID)
+	if err != nil {
+		return path.Plan{}, fmt.Errorf("loading completions: %w", err)
+	}
+	lastActive := latest.CreatedAt
+	for _, c := range cs {
+		if c.At.After(lastActive) {
+			lastActive = c.At
+		}
+	}
+	studied, err := s.Store.LastStudyAt(ctx, p.ID)
+	if err != nil {
+		return path.Plan{}, fmt.Errorf("loading last study: %w", err)
+	}
+	if studied.After(lastActive) {
+		lastActive = studied
+	}
+	today, err := s.studiedToday(ctx, p.ID, now)
+	if err != nil {
+		return path.Plan{}, err
+	}
+	return path.ScheduleWith(path.ScheduleInput{
+		Steps: latest.Steps, Budget: p.DailyMinutes, LastActive: lastActive, Now: now,
+		PlannedFinish: latest.PlannedFinish, StudiedToday: today,
+	}), nil
 }
 
 // step finds a step of the latest path by key.
@@ -541,7 +604,7 @@ func (s *Service) SetStepStatus(ctx context.Context, id int64, key string, st pa
 	case path.Done, path.Skipped:
 		e := path.StudyEntry{Key: key, Kind: path.StudySkip, At: now}
 		if st == path.Done {
-			e.Kind, e.Minutes = path.StudyDone, max(0, step.Minutes-step.DoneMinutes)
+			e.Kind, e.Minutes = path.StudyDone, step.Left()
 		}
 		if err := s.Store.LogStudy(ctx, id, e); err != nil {
 			return fmt.Errorf("logging study: %w", err)
@@ -553,33 +616,32 @@ func (s *Service) SetStepStatus(ctx context.Context, id int64, key string, st pa
 // CompletePart records minutes studied on a step that is still to do. It
 // fails with profile.ErrInvalid when the step is not to do, minutes is not
 // positive or minutes exceed what the step has left. When nothing is left the
-// step becomes done.
+// step becomes done. A step with nothing left before the call (a Regenerate
+// shortened it below its progress, see path.Step.Left) becomes done with no
+// extra minutes. The check and every write happen in one store transaction,
+// so concurrent calls cannot record more than the step has.
 func (s *Service) CompletePart(ctx context.Context, id int64, key string, minutes int) (path.Step, error) {
 	step, err := s.step(ctx, id, key)
 	if err != nil {
 		return path.Step{}, err
 	}
-	left := max(0, step.Minutes-step.DoneMinutes)
+	left := step.Left()
 	switch {
 	case step.Status != path.Todo:
 		return path.Step{}, fmt.Errorf("%w: step %q is not to do", profile.ErrInvalid, key)
 	case minutes <= 0:
 		return path.Step{}, fmt.Errorf("%w: minutes must be positive", profile.ErrInvalid)
-	case minutes > left:
+	case left > 0 && minutes > left:
 		return path.Step{}, fmt.Errorf("%w: %d minutes is more than the %d left", profile.ErrInvalid, minutes, left)
 	}
-	now := s.now(ctx)
-	if _, err := s.Store.AddProgress(ctx, id, key, minutes, now); err != nil {
-		return path.Step{}, fmt.Errorf("adding progress: %w", err)
-	}
-	e := path.StudyEntry{Key: key, Kind: path.StudyPart, Minutes: minutes, At: now}
-	if err := s.Store.LogStudy(ctx, id, e); err != nil {
-		return path.Step{}, fmt.Errorf("logging study: %w", err)
-	}
-	if minutes == left {
-		if err := s.SetStepStatus(ctx, id, key, path.Done); err != nil {
-			return path.Step{}, err
-		}
+	_, _, err = s.Store.RecordPart(ctx, id, key, minutes, step.Minutes, s.now(ctx))
+	switch {
+	case errors.Is(err, store.ErrStepClosed):
+		return path.Step{}, fmt.Errorf("%w: step %q is not to do", profile.ErrInvalid, key)
+	case errors.Is(err, store.ErrTooManyMinutes):
+		return path.Step{}, fmt.Errorf("%w: %d minutes is more than the step has left", profile.ErrInvalid, minutes)
+	case err != nil:
+		return path.Step{}, fmt.Errorf("recording part: %w", err)
 	}
 	return s.step(ctx, id, key)
 }
@@ -605,17 +667,9 @@ func (s *Service) Dashboard(ctx context.Context, id int64) (Dashboard, error) {
 	d.Path, d.HasPath = latest, true
 	d.Next, d.HasNext = path.Next(latest.Steps)
 	d.Remaining, d.Planned, d.Saved = path.Totals(latest.Steps)
-	cs, err := s.Store.Completions(ctx, id)
-	if err != nil {
-		return Dashboard{}, fmt.Errorf("loading completions: %w", err)
+	if d.Plan, err = s.plan(ctx, p, latest, d.Today); err != nil {
+		return Dashboard{}, err
 	}
-	lastActive := latest.CreatedAt
-	for _, c := range cs {
-		if c.At.After(lastActive) {
-			lastActive = c.At
-		}
-	}
-	d.Plan = path.Schedule(latest.Steps, p.DailyMinutes, lastActive, d.Today, latest.PlannedFinish)
 	if latest.Version > 1 {
 		prev, err := s.Store.PathVersion(ctx, id, latest.Version-1)
 		if err != nil {
@@ -708,13 +762,25 @@ func (s *Service) Runs(ctx context.Context, limit int) ([]agent.Run, error) {
 }
 
 // CalendarPlan returns the profile and its daily schedule for the calendar
-// feed; a profile without a path has an empty plan.
+// feed; a profile without a path has an empty plan. It schedules like
+// Dashboard but skips the gaps and the diff the feed does not need.
 func (s *Service) CalendarPlan(ctx context.Context, id int64) (profile.Profile, path.Plan, error) {
-	d, err := s.Dashboard(ctx, id)
+	p, err := s.Store.Profile(ctx, id)
+	if err != nil {
+		return profile.Profile{}, path.Plan{}, fmt.Errorf("loading profile: %w", err)
+	}
+	latest, err := s.Store.LatestPath(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return p, path.Plan{}, nil
+	}
+	if err != nil {
+		return profile.Profile{}, path.Plan{}, fmt.Errorf("loading latest path: %w", err)
+	}
+	plan, err := s.plan(ctx, p, latest, s.now(ctx))
 	if err != nil {
 		return profile.Profile{}, path.Plan{}, err
 	}
-	return d.Profile, d.Plan, nil
+	return p, plan, nil
 }
 
 // CalendarToken returns the calendar subscription token of a profile,
