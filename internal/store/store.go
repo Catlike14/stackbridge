@@ -112,6 +112,27 @@ func (s *Store) Setting(ctx context.Context, key string) (string, error) {
 	return v, nil
 }
 
+// InitSetting stores value under key only if the key is absent, and returns the
+// value that is persisted afterwards. Concurrent callers all get the same winner.
+func (s *Store) InitSetting(ctx context.Context, key, value string) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("initialising setting %q: %w", key, err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, key, value); err != nil {
+		return "", fmt.Errorf("initialising setting %q: %w", key, err)
+	}
+	var v string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v); err != nil {
+		return "", fmt.Errorf("reading setting %q: %w", key, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("initialising setting %q: %w", key, err)
+	}
+	return v, nil
+}
+
 // SetSetting stores value under key.
 func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	_, err := s.db.ExecContext(ctx,

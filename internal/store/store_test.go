@@ -401,3 +401,17 @@ func TestConcurrentOverridesDoNotLoseUpdates(t *testing.T) {
 		t.Fatalf("lost updates: add=%d remove=%d, want 10 and 10", len(ov.Add), len(ov.Remove))
 	}
 }
+
+func TestInitSetting(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	for _, tc := range []struct{ try, want string }{{"first", "first"}, {"second", "first"}} {
+		got, err := s.InitSetting(ctx, "init", tc.try)
+		if err != nil || got != tc.want {
+			t.Errorf("InitSetting(%q) = %q, %v; want %q", tc.try, got, err, tc.want)
+		}
+	}
+	if v, _ := s.Setting(ctx, "init"); v != "first" {
+		t.Errorf("Setting = %q", v)
+	}
+}

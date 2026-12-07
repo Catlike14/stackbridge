@@ -33,6 +33,9 @@ const (
 type SecretStore interface {
 	Setting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error
+	// InitSetting stores value only if key is absent and returns the
+	// persisted value, so racing first starts agree on one secret.
+	InitSetting(ctx context.Context, key, value string) (string, error)
 }
 
 // Auth is the optional single-user login. A nil Auth, or one with an empty
@@ -70,6 +73,17 @@ func NewAuth(ctx context.Context, password string, secrets SecretStore) (*Auth, 
 	if _, err := rand.Read(b); err != nil {
 		return nil, fmt.Errorf("generating session secret: %w", err)
 	}
+	// Another process may have stored a secret since the read above: keep
+	// whatever won, not what this process generated.
+	won, err := secrets.InitSetting(ctx, secretSettingKey, hex.EncodeToString(b))
+	if err != nil {
+		return nil, fmt.Errorf("storing session secret: %w", err)
+	}
+	if w, err := hex.DecodeString(won); err == nil && len(w) == 32 {
+		a.Secret = w
+		return a, nil
+	}
+	// The stored value is corrupt: replace it.
 	if err := secrets.SetSetting(ctx, secretSettingKey, hex.EncodeToString(b)); err != nil {
 		return nil, fmt.Errorf("storing session secret: %w", err)
 	}

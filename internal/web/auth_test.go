@@ -1,8 +1,10 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -531,5 +533,32 @@ func TestParallelValidBasicNeverThrottled(t *testing.T) {
 		if c != http.StatusOK {
 			t.Errorf("valid request got %d", c)
 		}
+	}
+}
+
+// racingSecrets simulates another process storing a secret between the read
+// and the initialisation.
+type racingSecrets struct{ winner string }
+
+func (racingSecrets) Setting(context.Context, string) (string, error)  { return "", nil }
+func (racingSecrets) SetSetting(context.Context, string, string) error { return nil }
+func (r racingSecrets) InitSetting(context.Context, string, string) (string, error) {
+	return r.winner, nil
+}
+
+func TestNewAuthKeepsPersistedWinner(t *testing.T) {
+	winner := bytes.Repeat([]byte{0xab}, 32)
+	a, err := NewAuth(context.Background(), "pw", racingSecrets{winner: hex.EncodeToString(winner)})
+	if err != nil || !bytes.Equal(a.Secret, winner) {
+		t.Fatalf("secret = %x, err %v; want the persisted winner", a.Secret, err)
+	}
+	f := newFixture(t, false)
+	first, err := NewAuth(context.Background(), "pw", f.svc.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewAuth(context.Background(), "pw", f.svc.Store)
+	if err != nil || !bytes.Equal(first.Secret, second.Secret) {
+		t.Errorf("two starts disagree: %x vs %x (%v)", first.Secret, second.Secret, err)
 	}
 }
