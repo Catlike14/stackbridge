@@ -17,9 +17,19 @@ import (
 // 32-character lowercase hex token and ".ics".
 var feedPathRE = regexp.MustCompile(`^/calendar/[0-9a-f]{32}\.ics$`)
 
-// isCalendarFeed reports whether r is a GET for the public calendar feed.
+// isCalendarFeed reports whether r is a GET or HEAD for the public calendar
+// feed. Some calendar apps check a subscription URL with HEAD first.
 func isCalendarFeed(r *http.Request) bool {
-	return r.Method == http.MethodGet && feedPathRE.MatchString(r.URL.Path)
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && feedPathRE.MatchString(r.URL.Path)
+}
+
+// logPath is the request path safe to log: the calendar token is a credential,
+// so feed paths are redacted.
+func logPath(r *http.Request) string {
+	if strings.HasPrefix(r.URL.Path, "/calendar/") {
+		return "/calendar/[redacted].ics"
+	}
+	return r.URL.Path
 }
 
 // feedNotFound is the one answer for every token that does not resolve, so

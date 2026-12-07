@@ -116,7 +116,7 @@ func isHX(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
 func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status := statusFor(err)
 	if status == http.StatusInternalServerError {
-		s.log.Error("handler failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		s.log.Error("handler failed", "method", r.Method, "path", logPath(r), "err", err)
 	}
 	msg := userMessage(err)
 	var rerr error

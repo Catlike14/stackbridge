@@ -273,7 +273,7 @@ func toGapDTOs(gs []gap.Gap) []gapDTO {
 func (s *server) apiFail(w http.ResponseWriter, r *http.Request, err error) {
 	status := statusFor(err)
 	if status == http.StatusInternalServerError {
-		s.log.Error("api handler failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		s.log.Error("api handler failed", "method", r.Method, "path", logPath(r), "err", err)
 	}
 	writeJSON(w, status, map[string]string{"error": userMessage(err)})
 }

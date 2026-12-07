@@ -224,3 +224,26 @@ func serve(f *fixture, req *http.Request) *httptest.ResponseRecorder {
 	f.h.ServeHTTP(rec, req)
 	return rec
 }
+
+func TestCalendarFeedHeadIsPublic(t *testing.T) {
+	f := authFixture(t, nil)
+	id := f.seed(t)
+	if rec := f.do("HEAD", feedPath(t, f, id), "", nil); rec.Code != 200 {
+		t.Fatalf("HEAD feed = %d, want 200", rec.Code)
+	}
+}
+
+func TestLogPathRedactsFeedToken(t *testing.T) {
+	tok := strings.Repeat("ab", 16)
+	tests := []struct{ path, want string }{
+		{"/calendar/" + tok + ".ics", "/calendar/[redacted].ics"},
+		{"/calendar/whatever", "/calendar/[redacted].ics"},
+		{"/profiles/1", "/profiles/1"},
+	}
+	for _, tt := range tests {
+		r := httptest.NewRequest("GET", tt.path, nil)
+		if got := logPath(r); got != tt.want {
+			t.Errorf("logPath(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}

@@ -143,7 +143,7 @@ func logMiddleware(log *slog.Logger, next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		log.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status,
+		log.Info("request", "method", r.Method, "path", logPath(r), "status", sw.status,
 			"duration", time.Since(start).Round(time.Millisecond))
 	})
 }
@@ -155,7 +155,7 @@ func recoverMiddleware(log *slog.Logger, next http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				log.Error("panic in handler", "method", r.Method, "path", r.URL.Path, "panic", fmt.Sprint(v))
+				log.Error("panic in handler", "method", r.Method, "path", logPath(r), "panic", fmt.Sprint(v))
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 			}
 		}()
