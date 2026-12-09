@@ -513,11 +513,12 @@ func (s *Service) plannedFinish(ctx context.Context, id int64, steps []path.Step
 }
 
 // studiedToday sums the part and done minutes logged on now's calendar day,
-// in now's location.
+// in now's location, up to now.
 func (s *Service) studiedToday(ctx context.Context, id int64, now time.Time) (int, error) {
 	y, m, d := now.Date()
 	from := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
-	n, err := s.Store.StudyMinutesBetween(ctx, id, from, from.AddDate(0, 0, 1))
+	// Up to now only: an imported entry later today must not spend today's budget.
+	n, err := s.Store.StudyMinutesBetween(ctx, id, from, now.Add(time.Second))
 	if err != nil {
 		return 0, fmt.Errorf("loading minutes studied today: %w", err)
 	}

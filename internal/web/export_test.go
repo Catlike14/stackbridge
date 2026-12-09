@@ -94,7 +94,7 @@ func TestImportRejectsAPI(t *testing.T) {
 
 func TestImportTooLarge(t *testing.T) {
 	f := newFixture(t, false)
-	big := `{"format_version":1,"profile":{"name":"` + strings.Repeat("a", 2<<20) + `"}}`
+	big := `{"format_version":1,"profile":{"name":"` + strings.Repeat("a", 9<<20) + `"}}`
 	if rec := f.do("POST", "/api/v1/profiles/import", big, nil); rec.Code != 413 && rec.Code != 400 {
 		t.Errorf("api = %d", rec.Code)
 	}

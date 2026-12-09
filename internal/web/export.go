@@ -13,6 +13,10 @@ import (
 // multipartSlack is room for multipart framing on top of the file itself.
 const multipartSlack = 64 << 10
 
+// maxImportBody bounds an imported export. It is larger than maxBody because an
+// export at the import list limits (5000 study log entries) can exceed 1 MiB.
+const maxImportBody = 8 << 20
+
 func (s *server) apiExportProfile(w http.ResponseWriter, r *http.Request) {
 	id, err := profileID(r)
 	var e app.Export
@@ -35,7 +39,7 @@ func (s *server) apiExportProfile(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) apiImportProfile(w http.ResponseWriter, r *http.Request) {
 	var e app.Export
-	if err := decode(w, r, &e); err != nil {
+	if err := decodeJSON(http.MaxBytesReader(w, r.Body, maxImportBody), &e); err != nil {
 		s.apiFail(w, r, err)
 		return
 	}
@@ -60,10 +64,10 @@ func (s *server) apiDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// importProfilePage takes an uploaded export file (multipart, at most maxBody
+// importProfilePage takes an uploaded export file (multipart, at most maxImportBody
 // bytes of file) and redirects to the new profile.
 func (s *server) importProfilePage(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody+multipartSlack)
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportBody+multipartSlack)
 	if err := r.ParseMultipartForm(multipartSlack); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
@@ -80,11 +84,11 @@ func (s *server) importProfilePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	lr := &io.LimitedReader{R: file, N: maxBody + 1}
+	lr := &io.LimitedReader{R: file, N: maxImportBody + 1}
 	var e app.Export
 	if err := decodeJSON(lr, &e); err != nil {
 		if lr.N <= 0 {
-			err = &http.MaxBytesError{Limit: maxBody}
+			err = &http.MaxBytesError{Limit: maxImportBody}
 		} else {
 			err = fmt.Errorf("%w: the file is not a StackBridge export", errBadRequest)
 		}
