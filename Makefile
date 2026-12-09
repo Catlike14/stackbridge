@@ -4,10 +4,13 @@ PKG := ./...
 # Exported so recipes use "$$VERSION" instead of expanding it into shell text.
 export VERSION
 
-.PHONY: build run seed test race lint fmt smoke integration tidy docker release
+.PHONY: build doctor run seed test race lint fmt smoke integration tidy docker release
 
 build:
 	go build -ldflags "-X main.version=$$VERSION" -o $(BIN) ./cmd/stackbridge
+
+doctor:
+	./scripts/doctor.sh
 
 run: build
 	STACKBRIDGE_DEMO=1 ./$(BIN) -seed

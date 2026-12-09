@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `make doctor` (`scripts/doctor.sh`): checks Go, Docker, AI providers and the port on a new
+  machine, and prints the next command. README "From zero" quick start.
 - Progress inside a step split across days: a Done button per session part, `done_minutes` on
   steps and `POST /api/v1/profiles/{id}/steps/{key}/progress`.
 - Study log and study time per profile (default 08:30).

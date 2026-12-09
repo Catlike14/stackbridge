@@ -23,6 +23,19 @@ Capabilities:
 
 ## Quick start
 
+### From zero
+
+A fresh clone needs no `.env` and no database: the SQLite file is created on first start, and
+without an AI provider every AI feature falls back to rules (and says so in the UI).
+
+1. Install Go 1.26+ (or use Docker, below). Optional for AI: a logged-in `claude` or `codex`
+   CLI, or an API key (see [Configure AI](#configure-ai)).
+2. Run `make doctor`. It checks Go, Docker, AI providers and the port, changes nothing, and
+   prints the next command.
+3. Run `make run` and open http://127.0.0.1:8080. If the port is taken, run
+   `STACKBRIDGE_ADDR=127.0.0.1:8081 make run`.
+4. Optional: run `make test smoke` to check the build on your machine. No credentials needed.
+
 ### Docker
 
 ```
@@ -48,8 +61,9 @@ The container listens on `:8080` (non-loopback), so it refuses to start without
 
 ### Binary
 
-Download a binary from the GitHub releases page (linux, darwin and windows, amd64 and arm64,
-with `SHA256SUMS`), then:
+When a version is tagged, the release workflow publishes binaries on the GitHub releases page
+(linux, darwin and windows, amd64 and arm64, with `SHA256SUMS`). With no release yet, build
+from source (below) or run `make release` to cross-compile them into `dist/`. Then:
 
 ```
 ./stackbridge_linux_amd64            # listens on 127.0.0.1:8080, creates stackbridge.db here

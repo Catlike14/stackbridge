@@ -14,8 +14,13 @@ gracefully when it fails. Go 1.26, stdlib first.
 
 ## Commands
 
+A fresh clone needs no `.env`, database or credentials: `make doctor test smoke` must pass
+offline (except the first module download); the database is created on first start and AI
+features fall back to rules without a provider.
+
 | Command | What |
 |---|---|
+| `make doctor` | checks Go, Docker, AI providers and the port; changes nothing |
 | `make test` | unit tests |
 | `make race` | tests with the race detector |
 | `make lint` | gofmt check, `go vet`, `go tool staticcheck` — must be clean |
