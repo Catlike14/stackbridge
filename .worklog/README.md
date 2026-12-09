@@ -23,7 +23,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** Go.
 - **Why:** "idiomatic Go" is a narrow, well-documented target (stdlib, explicit errors, small interfaces), so it is easier to hit and to verify than idiomatic Kotlin or Spring. Fast builds and a single binary also help with a short deadline. Trade-off: more hand-written code than a framework gives.
 - **Agent's role:** The agent compared the three against this challenge's scoring rules; its recommendation was checked against them and kept.
-- **Commits:** `801f93a`
+- **Commits:** `8142b92`
 - **Looking back:** Same choice. The stdlib covered everything (routing, templates, slog, embed), and the task reviewers kept catching non-idiomatic spots early.
 
 ### D2. Stdlib HTTP + html/template + htmx, no framework, no SPA
@@ -34,7 +34,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** stdlib + htmx, with a JSON API that shares the same use-cases.
 - **Why:** zero framework idioms to get wrong, no JS build chain, works offline. Trade-off: hand-written templates.
 - **Agent's role:** Proposed by the agent; the design also requires the UI to work without JS (303 redirects).
-- **Commits:** `da855dd`, `e26c6cf`, `4231dee`
+- **Commits:** `c625e29`, `9c9c9be`, `200dd17`
 - **Looking back:** Same. htmx kept the UI to a few templates. With more time I would split the dashboard into smaller pages; it is long.
 
 ### D3. LLM through headless CLIs behind a provider chain, with rule-based fallback
@@ -45,7 +45,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** `Completer` interface; chain claude → codex with per-attempt and total timeouts, one retry, domain validation of every answer, then a deterministic fallback. Every call goes to an agent run log; fault injection (error / timeout / garbage) can be switched on in the UI.
 - **Why:** real LLM work on the subscription, and failure is a normal path rather than an exception. Trade-off: the service must run on the host where the CLIs are logged in, and a CLI call has higher latency than the API.
 - **Agent's role:** The agent verified the CLI flags and output envelope on the installed versions before planning. A Codex adversarial review pushed timeouts down (25 s/45 s) and added guardrails on "skip" advice.
-- **Commits:** `534466d`, `0e7f7f4`, `2ec78ad`, `d4b61d3`, `042e7e3`, `0dc57ac`, `af209bd`
+- **Commits:** `e256f19`, `976432a`, `091bd97`, `44cf640`, `766e851`, `1d0b8db`, `b9e0caf`
 - **Looking back:** Same. The most valuable work was the guardrails: reviews found answers that were valid JSON but bad advice (shortening without evidence, a fallback claiming a fake dependency). I'd add an API-key provider for people without the CLIs.
 
 ### D4. SQLite with versioned paths and completions kept apart from versions
@@ -56,7 +56,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** SQLite; every regeneration or accepted reorder is a new path version; completions are stored per (profile, step key), outside the versions; saving checks the base version (optimistic locking).
 - **Why:** a diff between versions is easy to show; removing and re-adding a gap keeps done steps; a slow AI answer can't overwrite newer edits. Trade-off: a slightly more complex schema.
 - **Agent's role:** The Codex review flagged the missing identity model; the agent redesigned around stable step keys.
-- **Commits:** `ab2f1ee`, `0ac08d7`, `0dc57ac`
+- **Commits:** `b48cda7`, `c6cc00e`, `1d0b8db`
 - **Looking back:** Same. Keeping completions outside versions made 'what happens if the path changes' simple. Version checks needed a second guard: gap edits during a slow AI call are now detected too.
 
 ### D5. Run on the host, no Docker
@@ -67,7 +67,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** native. `make run` is the only command needed.
 - **Why:** a container would not see the host's logged-in `claude`/`codex` CLIs, so the agent feature would always fall back. Trade-off: the reviewer needs Go installed.
 - **Agent's role:** Raised by the agent when choosing the LLM integration.
-- **Commits:** `801f93a`, `e75712f`, `30ac948`
+- **Commits:** `8142b92`, `7d9f707`, `b283aa8`
 - **Looking back:** Reversed for v0.2 by D9: the CLIs answer in 3–15 s, which shapes the UX, and a container image can't see them, so the image ships with API-key providers and the CLIs stay a host-only option.
 
 ### D6. A small curriculum layer on top of the skill graph
@@ -78,7 +78,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** gaps are graph skills; steps are curriculum topics (or generic "reach level N" steps). A transfer table gives the rule-based "skip what you know" fallback.
 - **Why:** the path stays deterministic and testable without an LLM, and the LLM only adjusts it, inside guardrails. Trade-off: curriculum covers only the demo-relevant skills.
 - **Agent's role:** A builder-check subagent found the granularity gap in the first design; the orchestrator added this layer.
-- **Commits:** `e9b8a7e`, `ae84b36`
+- **Commits:** `e098617`, `c20440c`
 - **Looking back:** Same. Curriculum covers Go, REST, SQL, PostgreSQL, Docker, Microservices and Kubernetes; other skills fall back to generic level steps. Next step: let the agent propose topics for those, inside the same validation.
 
 ### D7. Daily sessions that absorb missed days instead of a fixed calendar
@@ -89,7 +89,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** `path.Schedule` is a pure function of (open steps, daily budget, last activity, now, planned finish). It fills today's session first, splits long steps into parts, and reports missed days and how many days the finish date slipped.
 - **Why:** nothing to migrate when the path changes, trivially testable with an injected clock, and a demo can "skip a day" by moving the clock. Trade-off: no history of past sessions.
 - **Agent's role:** The agent proposed the pure function, with greedy filling added (a session is always full) so a 20-minute slot is never half empty.
-- **Commits:** `cb66a81`, `63eee99`, `7634f79`, `3eef2c7`, `af209bd`
+- **Commits:** `228984b`, `f4f5929`, `1b09ea4`, `87fc2c2`, `b9e0caf`
 - **Looking back:** Same. Time zones bit us once (UTC storage vs local display); the fix was to normalise inside the pure function and test mixed zones.
 
 ### D8. An agent that argues about the order, bounded by prerequisites
@@ -100,7 +100,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** verdict + message + order, strictly validated (a permutation, prerequisites first, an identical order becomes "defend"). The user must accept a reorder; accepting saves a new path version with a diff.
 - **Why:** the model can disagree with the user, but it cannot produce an order that breaks the curriculum. When it fails, the rule fallback cites a real prerequisite pair or says the order follows gap priority. Trade-off: less conversational than a chat.
 - **Agent's role:** A task reviewer caught the first fallback claiming dependencies that didn't exist; the agent fixed it to cite only real prerequisite pairs.
-- **Commits:** `63eee99`, `43c1e19`
+- **Commits:** `f4f5929`, `ebc4cab`
 - **Looking back:** Same. A live run shows the agent pushing back with real prerequisites instead of agreeing with the user.
 
 ## Self-hosting release (v0.2.0)
@@ -113,7 +113,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** an `anthropic` provider on the official Go SDK (structured outputs, server-side fallbacks, SDK retries off) and an `openai` provider over stdlib `net/http` for any OpenAI-compatible server (OpenAI, Ollama, LM Studio, OpenRouter) with strict `json_schema`. A registry builds the chain from `STACKBRIDGE_PROVIDERS` (`auto` by default, `none`, or a list) and enables a provider only when its key or binary is present; keys come from the environment only and are never logged or rendered. A settings page shows the chain and tests each provider. Shipped as static binaries (linux, darwin, windows × amd64, arm64, with `SHA256SUMS`) and a distroless non-root image with a `/data` volume and a `healthcheck` subcommand; CI runs `make lint test race smoke`; a tag builds the release and a multi-arch image. MIT license.
 - **Why:** it keeps the D3 chain, retries, validation and fallbacks unchanged and adds more ways to fail well; pure-Go SQLite means `CGO_ENABLED=0` and one binary is the whole product. Trade-off: a second runtime dependency (the SDK), and the image has no `claude` or `codex` CLI, so in Docker you use an API provider.
 - **Agent's role:** Reviewers pushed for permanent-versus-retryable error classes and a test that no key can leak into logs, pages or errors. README claims were checked against the code (which variables each provider reads).
-- **Commits:** `b0845d5`, `66965d5`, `61a4691`, `18347d4`, `86f2f2f`, `630c619`, `800a0e1`
+- **Commits:** `9c86a95`, `42f9f21`, `9c5c249`, `275ca65`, `2b63422`, `fd0e90e`, `96739ea`
 - **Looking back:** The Anthropic SDK can also read saved credentials, but the registry only checks the environment so that "configured" is predictable. The workflows have not run on GitHub yet.
 
 ### D10. Optional single-user login, loopback by default, CSP and CSRF
@@ -124,7 +124,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** `STACKBRIDGE_PASSWORD` enables an HMAC-signed session cookie and Basic auth for the API; the default listen address is `127.0.0.1:8080`, and a non-loopback address without a password refuses to start unless `STACKBRIDGE_ALLOW_NO_AUTH=1`. Cross-origin protection from `net/http`, a strict CSP (no inline script or style) and fault injection only behind a flag. A login limiter keyed by client address.
 - **Why:** the safe path is the default and unsafe use needs an explicit word in the config. Trade-off: no multi-user support, and the limiter cannot tell clients apart behind a proxy.
 - **Agent's role:** Review rounds found that the limiter could lock out valid logins and that a password change must revoke sessions; both were fixed.
-- **Commits:** `45ce9eb`, `adde63a`, `8267643`, `e7a0c23`
+- **Commits:** `98fed27`, `400692b`, `12704b0`, `304ef57`
 - **Looking back:** Removing inline `hx-on` handlers was the main UI change the CSP needed.
 
 ### D11. Agent-written topics for skills without a curriculum
@@ -135,7 +135,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** Regenerate with AI asks the agent for 2–8 topics for up to three uncovered skills, validates them strictly (https-only links, bounded text, backward-only prerequisites), stores them per skill and reuses them. They carry an "AI topic" badge and can be deleted.
 - **Why:** paths become useful beyond the demo skills, while a hostile model answer can't inject a link or a cycle. Trade-off: one slower regenerate per new skill, bounded by a timeout.
 - **Agent's role:** A reviewer found that generation could outlive the HTTP write timeout; it now has its own deadline.
-- **Commits:** `e68f651`, `e663cc1`
+- **Commits:** `dfdf873`, `bf0ea31`
 - **Looking back:** Storing per skill keeps the cost to one call per skill.
 
 ### D12. Data you can take with you: migrations, backup, export, import, delete
@@ -146,7 +146,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** numbered embedded migrations tracked by `PRAGMA user_version` (a v0.1 database upgrades in place); `stackbridge backup` uses `VACUUM INTO`; a profile exports to and imports from JSON (`format_version` 1, one transaction, bounded sizes and lengths, catalog links taken from the catalog), and can be deleted.
 - **Why:** an upgrade can't lose rows and an import can't leave a half-written profile or a page that never renders. Trade-off: generated topics are not part of the export.
 - **Agent's role:** The plan listed hostile inputs up front (malformed import, forged prerequisites, `javascript:` links); a reviewer then found that huge step minutes could hang the schedule, now capped.
-- **Commits:** `3e223f5`, `c4a96df`, `93070a0`, `a77831a`, `5fb7a84`
+- **Commits:** `95e1533`, `59daf77`, `dc81651`, `8f804ab`, `21c92d0`
 - **Looking back:** Per-profile export is simpler to validate than a whole-database dump.
 
 ## Journey release (v0.3.0)
@@ -159,7 +159,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** a per-step progress record and an append-only study log (part, done, skip). `internal/journey` is pure: stages are the skills of the path, the streak counts calendar days with a part or done entry, milestones are fixed rules, history merges versions and events. A journey page, a dashboard strip and notices when a stage or milestone is reached.
 - **Why:** motivation and a reason to come back, without fake points: every number comes from a logged action, and skipped work does not count as study time. Trade-off: the log needs care when statuses change (undo, skip).
 - **Agent's role:** Reviewers found zero-time milestones, an unstable history order and log entries without a time; each got a test.
-- **Commits:** `a0c704e`, `53a2720`, `a309726`, `5effce6`, `c5882d8`, `22473fd`, `fbd16cd`, `2b67ed9`, `a89c228`
+- **Commits:** `99057f3`, `f9e7527`, `a5f56e3`, `f7d8e03`, `8232b87`, `642da9a`, `ce2dd61`, `1b71c1a`, `2ccd79c`
 - **Looking back:** Computing the journey from the log keeps it consistent after a regenerate. Clicks use a cheaper core without history.
 
 ### D14. Study sessions as a calendar feed, not CalDAV
@@ -170,7 +170,7 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** `internal/calendar` writes RFC 5545 by hand (CRLF, folding, up to 60 events). Events use floating local time at the profile's study time, so no time zone data is needed. A download sits behind login; the subscribe link carries a random per-profile token and is the only public route, with a "new link" button to rotate it.
 - **Why:** CalDAV means accounts, sync and a protocol server for one reader. A token link works with every calendar app. Trade-off: anyone with the link can read the plan, and only apps that can reach the server can subscribe.
 - **Agent's role:** Reviewers kept the token out of logs and fixed a hang on invalid UTF-8 in the feed.
-- **Commits:** `1a3e047`, `4f9c90e`, `5bd8376`
+- **Commits:** `14c095e`, `ad82d58`, `df1bce2`
 - **Looking back:** Same. The reachability limit is stated in the UI and the README.
 
 ### D15. Regenerate with AI in the background, with in-memory jobs
@@ -181,11 +181,11 @@ Decisions that shaped StackBridge, and why. Each decision is linked to its commi
 - **Choice:** `Service.StartRegenerate` runs one job per profile, detached from the request and bounded by a timeout. A "The AI is working..." panel polls every 2 s. Shutdown cancels and waits for jobs. The JSON API and the no-JS form stay synchronous.
 - **Why:** single process, single user: a queue would add a table and recovery code for no gain. A restart loses a running job, and the user clicks again. Trade-off: no job history.
 - **Agent's role:** Reviewers found that the panel vanished on re-render and polled forever for an unknown job; both fixed.
-- **Commits:** `df350a6`, `7e5f0d0`
+- **Commits:** `8d3a21f`, `eabf38b`
 - **Looking back:** Same.
 
 ## Anything else
 
 - **How the agents worked:** Opus planned and reviewed. Each plan task went to a fresh Sonnet implementer, then a fresh reviewer (Opus for the agent chain and advisor), with fix rounds until clean. A final whole-repo review on Opus found 3 important issues, all fixed before submission. Codex reviewed adversarially twice: the design on day 4, and the finished code at the end (10 important findings, fixed in two rounds and re-checked by Codex; a few rare races are left as known limitations).
-- **Known limitations:** single user; auth is one optional password. The `codex` provider runs in a read-only sandbox that can still read local files. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. Rare races are accepted for a single-user app: a progress click that lands while a regenerate saves a new path version can count against the old step length; a part logged during a regenerate can shift its saved finish date by a day; after the 10-second shutdown grace, a late AI reply can fail to log its run. Days that start with a DST jump at midnight can misplace study minutes near midnight. A few intermediate commits (`0dc57ac`, `e4bc447`, `7591070`) don't compile on their own; a later commit fixes each.
+- **Known limitations:** single user; auth is one optional password. The `codex` provider runs in a read-only sandbox that can still read local files. The curriculum is hand-written for the demo skills. LLM calls take 3–15 s through the CLIs. Rare races are accepted for a single-user app: a progress click that lands while a regenerate saves a new path version can count against the old step length; a part logged during a regenerate can shift its saved finish date by a day; after the 10-second shutdown grace, a late AI reply can fail to log its run. Days that start with a DST jump at midnight can misplace study minutes near midnight. A few intermediate commits (`1d0b8db`, `904d774`, `1aa20c4`) don't compile on their own; a later commit fixes each.
 - **Next:** a published release; a second look at the limiter behind proxies; push reminders on top of the calendar feed.
