@@ -5,6 +5,9 @@ analysis and a step-by-step learning path. An LLM agent adapts the path to what 
 know, and the service keeps working with rule-based fallbacks when the agent fails.
 It is a single-user, self-hosted app: one Go binary (or one small Docker image) and one SQLite file.
 
+**Stack:** Go 1.26 (standard library `net/http`, `html/template`, `log/slog`), htmx and SQLite
+(`modernc.org/sqlite`), with the official Anthropic Go SDK for the API provider.
+
 Capabilities:
 
 1. Profile with skills, levels, home stack and daily study time.
